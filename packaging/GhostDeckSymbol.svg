@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="147 170 944 944">
+  <defs>
+    <linearGradient id="cloth" x2="24%" y2="100%">
+      <stop stop-color="#fffaf0"/>
+      <stop offset="1" stop-color="#f0e7f7"/>
+    </linearGradient>
+    <linearGradient id="hem" x2="100%" y2="10%">
+      <stop stop-color="#c1a2ee"/>
+      <stop offset="1" stop-color="#8457cd"/>
+    </linearGradient>
+    <path id="silhouette" d="M618 266C459 266 315 400 305 591c-8 114-3 183-66 273-23 31-34 54-20 82 12 26 39 42 82 38 30 33 69 55 105 63 72 32 160 12 246-38 67 52 185 60 260-35 30 3 61 6 82-9 49-35 22-77-2-110-62-79-73-139-79-239-8-166-118-350-295-350Z"/>
+    <clipPath id="fabric"><use href="#silhouette"/></clipPath>
+  </defs>
+  <g stroke-linecap="round">
+    <path d="m851 292 33-56m12 104 60-32" stroke="#342646" stroke-width="47"/>
+    <path d="m851 292 33-56m12 104 60-32" stroke="#ab79fa" stroke-width="35"/>
+  </g>
+  <use href="#silhouette" fill="url(#cloth)" stroke="#30243c" stroke-width="24" stroke-linejoin="round"/>
+  <g clip-path="url(#fabric)">
+    <path d="M289 983c79 2 164-69 239-48-28 59-71 108-141 118L294 1021Z" fill="url(#hem)"/>
+    <path d="M629 1019c72-40 158-99 237-95 41 3 72 31 112 47l-69 61-182 41Z" fill="#8b5ccf"/>
+  </g>
+  <ellipse cx="531" cy="558" rx="69" ry="92" transform="rotate(-3 531 558)" fill="#20162b"/>
+  <ellipse cx="757" cy="525" rx="64" ry="88" transform="rotate(-11 757 525)" fill="#20162b"/>
+  <ellipse cx="555" cy="516" rx="22" ry="32" transform="rotate(-28 555 516)" fill="#fff9ed"/>
+  <ellipse cx="771" cy="484" rx="21" ry="31" transform="rotate(-30 771 484)" fill="#fff9ed"/>
+  <ellipse cx="682" cy="670" rx="26" ry="39" transform="rotate(12 682 670)" fill="#20162b"/>
+  <path d="M686 389c26-37 74-42 108 12" fill="none" stroke="#20162b" stroke-width="14" stroke-linecap="round"/>
+</svg>

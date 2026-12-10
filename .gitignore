@@ -1,0 +1,5 @@
+# Executável, pacotes MSIX e dados locais do GhostDeck
+/dist/
+
+# Documentação e materiais da Microsoft Store
+/docs/

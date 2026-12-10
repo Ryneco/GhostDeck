@@ -1,0 +1,872 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { access, copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const output = resolve(process.env.IDLEDECK_TEST_OUTPUT ?? ".build-tools");
+await mkdir(output, { recursive: true });
+const scratch = await mkdtemp(join(output, "smoke-"));
+const release = resolve(process.argv[2] ?? "dist/GhostDeck.exe");
+let executable;
+let data;
+let legacy = join(scratch, "empty-legacy");
+
+async function useExecutable(folder) {
+  const location = join(scratch, folder);
+  await mkdir(location);
+  executable = join(location, "GhostDeck.exe");
+  await copyFile(release, executable);
+  data = join(location, "Dados");
+}
+
+await useExecutable("first");
+const visits = [];
+let siteUnavailable = false;
+const game = createServer((request, response) => {
+  const url = new URL(request.url, "http://127.0.0.1");
+  const name = url.searchParams.get("account");
+  if (url.pathname === "/unfinished-sign-in") {
+    response.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" });
+    response.end('<title>Login de teste</title><label>Senha <input type="password" autofocus></label>');
+    return;
+  }
+  if (siteUnavailable && (request.method === "HEAD" || name === "alpha")) {
+    response.writeHead(503, { "Cache-Control": "no-store" }).end("Temporary outage");
+    return;
+  }
+  if (!name) { response.writeHead(204).end(); return; }
+  visits.push({ name, cookie: request.headers.cookie ?? "" });
+  response.writeHead(200, {
+    "Content-Type": "text/html",
+    "Cache-Control": "no-store",
+    "Set-Cookie": `idle_session=${name}; Max-Age=3600; Path=/; SameSite=Lax; HttpOnly`
+  });
+  const color = name === "alpha" ? "#592b40" : "#263e63";
+  const signIn = name === "delete-test" ? '<a id="test-sign-in" target="_blank" href="/unfinished-sign-in">Abrir login de teste</a>' : "";
+  response.end(`<title>GhostDeck Test – ${name}</title><style>body{background:${color};color:white;font:2em system-ui;padding:1em}a{color:white}</style><h1>Conta ${name}</h1><p>Jogo local de teste</p>${signIn}`);
+});
+game.listen(0, "127.0.0.1");
+await once(game, "listening");
+const base = `http://127.0.0.1:${game.address().port}/`;
+
+let app;
+let client;
+
+async function until(check, label, timeout = 15000) {
+  const finish = Date.now() + timeout;
+  while (Date.now() < finish) {
+    const result = await check();
+    if (result) return result;
+    await sleep(150);
+  }
+  throw new Error(`Timed out: ${label}`);
+}
+
+class DebugPage {
+  #id = 0;
+  #calls = new Map();
+
+  constructor(url) {
+    this.socket = new WebSocket(url);
+    this.opened = once(this.socket, "open");
+    this.errors = [];
+    this.socket.addEventListener("close", () => {
+      for (const call of this.#calls.values()) {
+        clearTimeout(call.timer);
+        call.reject(new Error("Debug target closed"));
+      }
+      this.#calls.clear();
+    });
+    this.socket.addEventListener("message", ({ data: raw }) => {
+      const data = JSON.parse(raw);
+      const call = this.#calls.get(data.id);
+      if (call) {
+        this.#calls.delete(data.id);
+        clearTimeout(call.timer);
+        if (data.error) call.reject(new Error(data.error.message));
+        else call.resolve(data.result);
+      }
+      if (data.method === "Runtime.exceptionThrown") this.errors.push(data.params.exceptionDetails);
+    });
+  }
+
+  async command(method, params = {}) {
+    await this.opened;
+    const id = ++this.#id;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#calls.delete(id);
+        reject(new Error(`Debug command timed out: ${method}`));
+      }, 35000);
+      this.#calls.set(id, { resolve, reject, timer });
+      this.socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evaluate(expression) {
+    const result = await this.command("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+    return result.result.value;
+  }
+}
+
+async function findTarget(directory, matches, label, timeout = 30000) {
+  const portFile = join(data, directory, "EBWebView", "DevToolsActivePort");
+  let observed = [];
+  return until(async () => {
+    if (app.exitCode !== null) throw new Error(`App exited with ${app.exitCode}`);
+    try {
+      const debugPort = (await readFile(portFile, "utf8")).split(/\r?\n/)[0];
+      const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(1500) });
+      observed = (await response.json()).map(({ url, webSocketDebuggerUrl }) => ({ url, webSocketDebuggerUrl }));
+      return observed.find((item) => matches(item.url, item));
+    } catch { return false; }
+  }, label, timeout).catch(async (error) => {
+    const startup = await readFile(join(data, "erro-painel.txt"), "utf8").catch(() => "No startup error logged.");
+    throw new Error(`${error.message}. Observed targets: ${observed.map((item) => item.url).join(", ")}. ${startup}`);
+  });
+}
+
+async function start() {
+  const argumentsForView = [process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, "--remote-debugging-port=0"].filter(Boolean).join(" ");
+  const env = { ...process.env, IDLEDECK_LEGACY_DATA_DIR: legacy, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: argumentsForView };
+  delete env.IDLEDECK_DATA_DIR;
+  app = spawn(executable, [], {
+    env,
+    cwd: scratch,
+    windowsHide: false,
+    stdio: "ignore"
+  });
+  const target = await findTarget("Painel", (url) => url === "https://idledeck.local/index.html", "packaged WebView2 dashboard");
+  client = new DebugPage(target.webSocketDebuggerUrl);
+  await client.command("Runtime.enable");
+  await until(() => client.evaluate("typeof ready !== 'undefined' && ready"), "dashboard received saved state");
+}
+
+function closeProcess(pid) {
+  return execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    `(Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue).CloseMainWindow()`], { windowsHide: true, timeout: 5000 }).toString().trim();
+}
+
+async function stop() {
+  if (!app || app.exitCode !== null) { client?.socket.close(); return; }
+  const exited = once(app, "exit");
+  if (closeProcess(app.pid) === "True") {
+    try {
+      if (client?.socket.readyState === WebSocket.OPEN) {
+        await until(async () => app.exitCode !== null || await client.evaluate("document.querySelector('#confirm-action-dialog').open"), "app close prompt", 4200);
+        if (app.exitCode === null) await client.evaluate("void setTimeout(() => document.querySelector('#perform-confirmed').click(), 40)");
+      }
+    } catch { /* A window with no open game can close before CDP answers. */ }
+    await Promise.race([exited, sleep(6000)]);
+  }
+  client?.socket.close();
+  if (app.exitCode === null) {
+    app.kill();
+    await exited;
+  }
+}
+
+async function click(selector) {
+  const toggle = await client.evaluate(`(() => {
+    const control = document.querySelector(${JSON.stringify(selector)});
+    const action = control.dataset.action;
+    const panelButton = ["toggleLibrary", "toggleToolbar", "toggleDetails"].includes(action)
+      ? document.querySelector('.top-tools [data-action=' + action + ']')
+      : null;
+    const pressed = panelButton?.getAttribute("aria-pressed");
+    control.click();
+    return panelButton ? { action, pressed } : null;
+  })()`);
+  if (toggle) {
+    await until(() => client.evaluate(`document.querySelector('.top-tools [data-action=${toggle.action}]').getAttribute('aria-pressed') !== ${JSON.stringify(toggle.pressed)}`), "panel toggle is applied");
+  }
+}
+
+async function clickAt(x, y) {
+  await client.command("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+  await client.command("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+}
+
+async function dragTab(from, to, after) {
+  const points = await client.evaluate(`(async () => {
+    const rail = document.querySelector('#desk-tabs');
+    const animations = [...rail.children].flatMap(tab => tab.getAnimations().filter(animation => animation.id === 'tab-move'));
+    await Promise.allSettled(animations.map(animation => animation.finished));
+    const origin = document.querySelector('.desk-tab[data-account="${from}"] .desk-tab-select');
+    origin.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const source = origin.getBoundingClientRect();
+    const target = document.querySelector('.desk-tab[data-account="${to}"]').getBoundingClientRect();
+    const visible = rail.getBoundingClientRect();
+    const x = (Math.max(source.left, visible.left) + Math.min(source.right, visible.right)) / 2;
+    const destination = ${after} ? Math.min(target.right, visible.right) - 3 : Math.max(target.left, visible.left) + 3;
+    return { x, y: source.top + source.height / 2, destination };
+  })()`);
+  await client.command("Input.dispatchMouseEvent", { type: "mouseMoved", x: points.x, y: points.y });
+  await client.command("Input.dispatchMouseEvent", { type: "mousePressed", x: points.x, y: points.y, button: "left", buttons: 1, clickCount: 1 });
+  for (const fraction of [0.15, 0.45, 0.75, 1]) {
+    await client.command("Input.dispatchMouseEvent", { type: "mouseMoved", x: points.x + (points.destination - points.x) * fraction, y: points.y, button: "left", buttons: 1 });
+    await sleep(30);
+  }
+  await sleep(230);
+  await client.command("Input.dispatchMouseEvent", { type: "mouseReleased", x: points.destination, y: points.y, button: "left", buttons: 0, clickCount: 1 });
+}
+
+async function value(selector, text) {
+  await client.evaluate(`document.querySelector(${JSON.stringify(selector)}).value = ${JSON.stringify(text)}`);
+}
+
+async function screenshot(name) {
+  const capture = await client.command("Page.captureScreenshot", { format: "png" });
+  await writeFile(join(output, name), Buffer.from(capture.data, "base64"));
+}
+
+function deck(method, payload = {}) {
+  return client.evaluate(`invoke(${JSON.stringify(method)}, ${JSON.stringify(payload)})`);
+}
+
+async function selectLanguage(locale) {
+  await click("[data-action=language]");
+  await until(() => client.evaluate("document.querySelector('#language-dialog').open"), "language dialog opened");
+  await click(`#language-dialog [data-language="${locale}"]`);
+  await until(() => client.evaluate(`document.documentElement.lang === ${JSON.stringify(locale)} && !document.querySelector('#language-dialog').open`), `language ${locale} applied`);
+}
+
+async function addGroup(name) {
+  await click(".library-add");
+  await value("#group-name", name);
+  await click("#save-group");
+  await until(() => client.evaluate("!document.querySelector('#group-dialog').open"), `create group ${name}`);
+  return (await deck("state")).groups.find((group) => group.name === name);
+}
+
+async function add(name, url, groupId) {
+  if (groupId) {
+    await click(`.group-add[data-group-id="${groupId}"]`);
+    assert.equal(await client.evaluate("document.querySelector('#account-group').value"), groupId);
+  } else await click("#desk-add");
+  await value("#account-name", name);
+  await value("#account-url", url);
+  await click("#save-account");
+  await until(() => client.evaluate(`!document.querySelector('#account-dialog').open && document.querySelector('.desk-tab.active .desk-tab-name')?.textContent === ${JSON.stringify(name)}`), `save and open ${name}`, 25000);
+}
+
+const log = (message) => console.log(`PASS ${message}`);
+try {
+  if (process.env.GHOSTDECK_TEST_PREVIOUS) {
+    const primary = { executable, data };
+    await useExecutable("rename");
+    const renamed = executable;
+    executable = join(dirname(renamed), "IdleDeck.exe");
+    await copyFile(resolve(process.env.GHOSTDECK_TEST_PREVIOUS), executable);
+    await start();
+    assert.equal(await client.evaluate("document.title"), "Idle Deck");
+    await add("Perfil anterior", `${base}?account=pre-rename`);
+    const original = (await deck("state")).accounts[0];
+    await until(() => visits.some((visit) => visit.name === "pre-rename"), "old executable loaded the test game");
+    await click(".top-tools [data-action=toggleDetails]");
+    await stop();
+    executable = renamed;
+    await start();
+    assert.equal(await client.evaluate("document.title"), "GhostDeck");
+    assert.equal(await client.evaluate("document.querySelector('#details').inert"), true);
+    assert.deepEqual(await client.evaluate("layout.tabOrder"), [original.id]);
+    assert.equal((await deck("state")).accounts[0].id, original.id);
+    await until(() => visits.some((visit) => visit.name === "pre-rename" && visit.cookie === "idle_session=pre-rename"), "renamed executable preserved the cookie");
+    await stop();
+    ({ executable, data } = primary);
+    log("switching the executable name in place preserves accounts, cookies, and layout");
+  }
+  await start();
+  assert.equal(await client.evaluate("document.documentElement.lang"), "pt-BR");
+  assert.equal(await client.evaluate("document.title"), "GhostDeck");
+  assert.equal(await client.evaluate("document.querySelector('.topbar')"), null);
+  assert.ok(await client.evaluate("document.querySelector('.desk-header').getBoundingClientRect().top < 18"));
+  await until(() => client.evaluate("document.querySelector('.empty-icon').naturalWidth > 0"), "embedded mascot image loaded");
+  assert.equal(await client.evaluate("document.querySelector('#empty-accounts').hidden"), false);
+  assert.equal(await client.evaluate("getComputedStyle(document.documentElement).backgroundColor"), "rgb(17, 18, 20)");
+  assert.equal(await client.evaluate("new Promise((done) => { const img = new Image(); img.onload = () => done(img.naturalWidth > 1000); img.onerror = () => done(false); img.src = 'hero.jpg'; })"), true);
+  await screenshot("biblioteca-vazia.png");
+  log("single executable, grayscale library, and data path beside the executable");
+
+  await click("#desk-add");
+  await value("#account-name", "URL inválida");
+  await value("#account-url", "file:///C:/Windows");
+  await click("#save-account");
+  await until(() => client.evaluate("!document.querySelector('#account-error').hidden"), "URL rejected");
+  await click("#account-dialog .dialog-footer [data-action=close]");
+  await add("Artemis", `${base}?account=alpha`);
+  assert.equal(await client.evaluate("document.querySelector('.account-group-name').textContent"), "Sem grupo");
+  const exploration = await addGroup("Exploração");
+  const farming = await addGroup("Farm");
+  assert.notEqual(exploration.id, farming.id);
+  await add("Orion", `${base}?account=beta`, farming.id);
+  const [alpha, beta] = (await deck("state")).accounts;
+  assert.notEqual(alpha.id, beta.id);
+  assert.equal(await client.evaluate("document.querySelectorAll('.account-item').length"), 2);
+  assert.equal(alpha.groupId, null);
+  assert.equal(beta.groupId, farming.id);
+  await click(`.account-item [data-action=edit][data-id="${alpha.id}"]`);
+  await value("#account-group", exploration.id);
+  await value("#account-name", "Artemis Prime");
+  await click("#save-account");
+  await until(() => client.evaluate("document.querySelector('.account-name').textContent === 'Artemis Prime'"), "account renamed");
+  assert.deepEqual(await client.evaluate("[...document.querySelectorAll('.account-group-name')].map(item => item.textContent)"), ["Exploração", "Farm"]);
+  assert.equal((await deck("state")).accounts.find((account) => account.id === alpha.id).groupId, exploration.id);
+  await screenshot("contas.png");
+  log("account creation opens and selects the tab, with validation and editing still available");
+  const tabs = () => client.evaluate("[...document.querySelectorAll('.desk-tab')].map(tab => tab.dataset.account)");
+  assert.deepEqual(await tabs(), [beta.id]);
+  await click(`[data-action=editGroup][data-id="${farming.id}"]`);
+  await until(() => client.evaluate("document.querySelector('#group-dialog').open"), "group edit opened");
+  assert.equal(await client.evaluate("document.querySelector('#group-name').value"), "Farm");
+  await value("#group-name", "Farm diário");
+  await click("#save-group");
+  await until(() => client.evaluate("document.querySelector('.group-title[aria-current=true]').textContent.trim() === 'Farm diário'"), "renamed group shown in the library");
+  assert.equal(await client.evaluate("document.querySelector('.desk-tab-area select')"), null);
+  await click(`.group-title[data-group-id="${exploration.id}"]`);
+  assert.deepEqual(await tabs(), [alpha.id]);
+  await until(() => client.evaluate(`JSON.parse(sentPlacement).behind.includes(${JSON.stringify(beta.id)})`), "other group remains running behind the active group");
+  await click(`.group-title[data-group-id="${farming.id}"]`);
+  assert.deepEqual(await tabs(), [beta.id]);
+
+  await click(`.account-item [data-action=edit][data-id="${beta.id}"]`);
+  await until(() => client.evaluate("document.querySelector('#account-dialog').open"), "move account to the other group");
+  await value("#account-group", exploration.id);
+  await click("#save-account");
+  await until(() => client.evaluate("!document.querySelector('#account-dialog').open"), "account moved");
+  assert.deepEqual(await tabs(), []);
+  await click(`.group-title[data-group-id="${exploration.id}"]`);
+  assert.deepEqual(await tabs(), [alpha.id, beta.id]);
+  log("group selection, rename, empty groups, and inactive group sessions");
+
+  await click(".account-launch");
+  await until(() => visits.some((visit) => visit.name === "alpha"), "embedded Alpha game loaded", 25000);
+  await until(() => client.evaluate("gamePlacement().length === 1"), "integrated game workspace shown");
+  const alphaGame = await findTarget("Perfis", (url) => url === `${base}?account=alpha`, "Alpha inside game WebView2");
+  const alphaPage = new DebugPage(alphaGame.webSocketDebuggerUrl);
+  await alphaPage.evaluate("window.preservedGameState = 'running'");
+  await click(`.account-launch[data-id="${beta.id}"]`);
+  await until(() => visits.some((visit) => visit.name === "beta"), "embedded Beta game loaded", 25000);
+  await until(() => client.evaluate("document.querySelectorAll('.desk-tab').length === 2"), "two account tabs shown");
+  await findTarget("Perfis", (url) => url === `${base}?account=beta`, "Beta inside game WebView2");
+  assert.equal(visits.find((visit) => visit.name === "beta").cookie, "");
+  const inactiveTab = ".desk-tab:not(.active)";
+  await client.command("DOM.enable");
+  await client.command("CSS.enable");
+  const { root } = await client.command("DOM.getDocument");
+  const { nodeId } = await client.command("DOM.querySelector", { nodeId: root.nodeId, selector: inactiveTab });
+  await client.command("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["hover"] });
+  await until(() => client.evaluate(`getComputedStyle(document.querySelector('${inactiveTab}')).backgroundColor === 'rgb(41, 44, 51)'`), "hover fills the tab including behind its close button");
+  await client.command("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
+  await click("[data-action=gridMode]");
+  await until(() => client.evaluate("gamePlacement().length === 2"), "two embedded views placed in the grid");
+  const boxes = await client.evaluate("gamePlacement()");
+  assert.ok(boxes.every(({ width, height }) => width > 250 && height > 250));
+  assert.ok(boxes[0].x + boxes[0].width <= boxes[1].x);
+  assert.equal(await client.evaluate("document.querySelector('#desk-tabs').nextElementSibling.id"), "desk-add");
+  assert.equal(await client.evaluate("document.querySelector('.desk-header').lastElementChild.className"), "top-tools");
+  assert.equal(await client.evaluate("document.querySelector('.top-tools').textContent.trim()"), "");
+  assert.deepEqual(await client.evaluate("[...document.querySelector('.top-tools').children].map(button => button.dataset.action).slice(0, 3)"),
+    ["toggleLibrary", "toggleToolbar", "toggleDetails"]);
+  const tabWidths = await client.evaluate("[...document.querySelectorAll('.desk-tab')].map(tab => tab.getBoundingClientRect().width)");
+  assert.ok(tabWidths.every((width) => width === tabWidths[0] && width >= 130));
+  await client.evaluate("window.originalTab = document.querySelector('.desk-tab'); window.originalTile = document.querySelector('.game-tile')");
+  const libraryOrder = () => client.evaluate(`[...document.querySelectorAll('.account-group[data-account="${exploration.id}"] .account-item')].map(row => row.dataset.account)`);
+  assert.deepEqual(await libraryOrder(), [alpha.id, beta.id]);
+  await dragTab(alpha.id, beta.id, true);
+  await until(() => client.evaluate(`layout.tabOrder[0] === ${JSON.stringify(beta.id)} && gamePlacement()[0]?.id === ${JSON.stringify(beta.id)}`), "drag reordered the tabs and grid");
+  assert.deepEqual(await libraryOrder(), [beta.id, alpha.id]);
+  assert.equal(await client.evaluate("window.originalTab === document.querySelector('.desk-tab:last-child') && window.originalTile === document.querySelector('.game-tile:last-child')"), true);
+  assert.equal(await alphaPage.evaluate("window.preservedGameState"), "running");
+  await dragTab(alpha.id, beta.id, false);
+  await until(() => client.evaluate(`layout.tabOrder[0] === ${JSON.stringify(alpha.id)}`), "drag reorders tabs in both directions");
+  assert.deepEqual(await libraryOrder(), [alpha.id, beta.id]);
+  log("dragging tabs reorders the library and preserves the same game views");
+  await click("[data-action=singleMode]");
+  await click(".desk-tab [data-action=focusGame]");
+  const alphaTab = `.desk-tab-select[data-id="${alpha.id}"]`;
+  const betaTab = `.desk-tab-select[data-id="${beta.id}"]`;
+  await client.evaluate("window.singleViewport = document.querySelector('.game-viewport')");
+  await until(() => client.evaluate(`JSON.parse(sentPlacement).behind.includes(${JSON.stringify(beta.id)}) && !placingGames`), "inactive game stays rendered behind the active game");
+  for (const [tab, id] of [[betaTab, beta.id], [alphaTab, alpha.id], [betaTab, beta.id], [alphaTab, alpha.id]]) {
+    assert.deepEqual(await client.evaluate(`(() => {
+      const tab = document.querySelector(${JSON.stringify(tab)});
+      const changes = new MutationObserver(() => {});
+      const library = document.querySelector('#account-list');
+      changes.observe(library, { attributes: true, childList: true, subtree: true });
+      tab.click();
+      const viewport = document.querySelector('.game-viewport');
+      const edits = changes.takeRecords();
+      changes.disconnect();
+      const selectionOnly = edits.every((entry) => entry.type === 'attributes' &&
+        (entry.attributeName === 'class' || entry.attributeName === 'aria-current'));
+      return [viewport === window.singleViewport, viewport.dataset.gameId, viewport.textContent, getComputedStyle(tab).cursor,
+        selectionOnly, library.querySelector('.is-selected').dataset.account];
+    })()`), [true, id, "", "pointer", true, id]);
+    await until(() => client.evaluate(`JSON.parse(sentPlacement).games[0]?.id === ${JSON.stringify(id)} && !placingGames`), "native view receives tab selection");
+  }
+  assert.equal(await client.evaluate(`(() => {
+    const account = document.querySelector('.account-launch[data-id="${beta.id}"]');
+    account.click();
+    const cursor = getComputedStyle(account).cursor;
+    document.querySelector(${JSON.stringify(alphaTab)}).click();
+    return cursor;
+  })()`), "pointer");
+  await until(() => client.evaluate(`!startingGames.has(${JSON.stringify(beta.id)})`), "navigation from the library finishes");
+  assert.equal(await client.evaluate("document.querySelector('.desk-tab.active').dataset.account"), alpha.id);
+  assert.equal(await alphaPage.evaluate("window.preservedGameState"), "running");
+  log("repeated tab switches reuse the viewport, preserve the game, and keep the pointer cursor in the tabs and library");
+  await client.command("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+  const testPanelToggle = async (action, dimension) => {
+    await until(async () => {
+      const bounds = await client.evaluate("!placementFrame && !placingGames ? gamePlacement()[0] : null");
+      if (!bounds) return false;
+      const [width, height] = await alphaPage.evaluate("[innerWidth * devicePixelRatio, innerHeight * devicePixelRatio]");
+      return Math.abs(width - bounds.width) <= 1 && Math.abs(height - bounds.height) <= 1;
+    }, "wait for the previous viewport placement");
+    await alphaPage.evaluate("window.panelResizeCount = 0");
+    const result = await client.evaluate(`new Promise(resolve => {
+      const control = document.querySelector('.top-tools [data-action=${action}]');
+      const initial = gamePlacement()[0].${dimension};
+      const beforeClick = control.getAttribute('aria-pressed');
+      control.click();
+      const current = gamePlacement()[0].${dimension};
+      const changedOnClick = control.getAttribute('aria-pressed') !== beforeClick;
+      const cursor = getComputedStyle(control).cursor;
+      const deadline = performance.now() + 250;
+      let stable = true;
+      requestAnimationFrame(function sample() {
+        stable &&= gamePlacement()[0].${dimension} === current;
+        if (performance.now() < deadline) requestAnimationFrame(sample);
+        else resolve({ initial, current, stable, changedOnClick, cursor });
+      });
+    })`);
+    assert.equal(result.cursor, "pointer");
+    assert.ok(result.changedOnClick, action + " reacts on click");
+    assert.ok(result.current > result.initial && result.stable, action + " expands the game immediately with no intermediate sizes");
+    assert.equal(await alphaPage.evaluate("window.panelResizeCount"), 1, action + " resizes the live game once");
+  };
+  const regular = (await client.evaluate("gamePlacement()"))[0];
+  await alphaPage.evaluate("window.addEventListener('resize', () => window.panelResizeCount++);");
+  await testPanelToggle("toggleLibrary", "width");
+  await until(() => client.evaluate("document.querySelector('#library').inert"), "hide library");
+  assert.equal(await client.evaluate("document.querySelector('#details').inert"), false);
+  const withoutLibrary = (await client.evaluate("gamePlacement()"))[0];
+  assert.ok(withoutLibrary.width > regular.width);
+  await click(".top-tools [data-action=toggleLibrary]");
+  await testPanelToggle("toggleDetails", "width");
+  assert.equal(await client.evaluate("document.querySelector('#details').inert"), true);
+  assert.equal(await client.evaluate("document.querySelector('#library').inert"), false);
+  const visiblePanels = () => client.evaluate("['library', 'desk-actions', 'details'].filter(id => !document.getElementById(id).inert)");
+  assert.deepEqual(await client.evaluate("[...document.querySelectorAll('.top-tools button')].map(button => button.dataset.action)"),
+    ["toggleLibrary", "toggleToolbar", "toggleDetails"]);
+  await click(".top-tools [data-action=toggleToolbar]");
+  await click(".top-tools [data-action=toggleLibrary]");
+  assert.deepEqual(await visiblePanels(), []);
+  const expanded = (await client.evaluate("gamePlacement()"))[0];
+  assert.ok(expanded.width > withoutLibrary.width && expanded.height > regular.height);
+  assert.equal(await client.evaluate("document.querySelectorAll('.desk-tab').length"), 2);
+  await click(".top-tools [data-action=toggleToolbar]");
+  assert.deepEqual(await visiblePanels(), ["desk-actions"]);
+  await click(".top-tools [data-action=toggleLibrary]");
+  assert.deepEqual(await visiblePanels(), ["library", "desk-actions"]);
+  await click("#library [data-action=toggleLibrary]");
+  assert.deepEqual(await visiblePanels(), ["desk-actions"]);
+  await click(".top-tools [data-action=toggleDetails]");
+  assert.deepEqual(await visiblePanels(), ["desk-actions", "details"]);
+  await click(".top-tools [data-action=toggleLibrary]");
+  assert.deepEqual(await visiblePanels(), ["library", "desk-actions", "details"]);
+  await testPanelToggle("toggleToolbar", "height");
+  assert.ok(await client.evaluate("document.querySelector('#desk-actions').inert && !document.querySelector('#library').inert && !document.querySelector('#details').inert"));
+  await click(".top-tools [data-action=toggleToolbar]");
+  assert.equal(await client.evaluate("document.querySelector('#desk-actions').inert"), false);
+  await client.command("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  await click(".top-tools [data-action=toggleDetails]");
+  assert.deepEqual(await visiblePanels(), ["library", "desk-actions"]);
+  await click(".top-tools [data-action=toggleDetails]");
+  await client.command("Emulation.setEmulatedMedia", { features: [] });
+  log("all three panels toggle immediately, with one live viewport resize and no intermediate sizes");
+  await click("#detail-edit");
+  await until(() => client.evaluate("document.querySelector('#account-dialog').open && gamePlacement().length === 0"), "modal layered over game");
+  await value("#account-name", "Unsaved draft");
+  await clickAt(2, 2);
+  await until(() => client.evaluate("!document.querySelector('#account-dialog').open"), "clicking the backdrop closes the edit modal");
+  assert.equal((await deck("state")).accounts[0].name, "Artemis Prime");
+  await until(() => client.evaluate("gamePlacement().length === 1"), "game restored after modal");
+  assert.equal(await alphaPage.evaluate("window.preservedGameState"), "running");
+  await selectLanguage("en-US");
+  assert.equal(await client.evaluate("document.querySelector('#library-heading').textContent"), "Library");
+  assert.equal(await client.evaluate("document.querySelector('#details-heading').textContent"), "Account details");
+  assert.equal(await client.evaluate("document.querySelector('#detail-status').textContent"), "Tab open");
+  assert.equal(await client.evaluate("document.querySelector('.top-tools [data-action=toggleDetails]').title"), "Toggle account details");
+  await click("#desk-add");
+  await until(() => client.evaluate("document.querySelector('#account-dialog').open"), "English account dialog");
+  assert.equal(await client.evaluate("document.querySelector('#account-dialog-title').textContent"), "New account");
+  await value("#account-name", "Invalid URL");
+  await value("#account-url", "file:///C:/Windows");
+  await click("#save-account");
+  await until(() => client.evaluate("!document.querySelector('#account-error').hidden"), "localized URL validation");
+  assert.match(await client.evaluate("document.querySelector('#account-error').textContent"), /^Enter a valid game URL/u);
+  await click("#account-dialog .dialog-footer [data-action=close]");
+  await selectLanguage("es-ES");
+  assert.equal(await client.evaluate("document.querySelector('#details-heading').textContent"), "Detalles de la cuenta");
+  assert.equal(await client.evaluate("document.querySelector('#detail-status').textContent"), "Pestaña abierta");
+  assert.equal(await client.evaluate("document.querySelector('#language-code').textContent"), "ES");
+  await selectLanguage("pt-BR");
+  assert.equal(await alphaPage.evaluate("window.preservedGameState"), "running");
+  log("Portuguese, English, and Spanish switch live, including tooltips, dialogs, errors, and account status");
+  assert.equal(await client.evaluate("document.querySelector('#zoom-value').textContent"), "100%");
+  const defaultRatio = await alphaPage.evaluate("devicePixelRatio");
+  await click("[data-action=zoomUp]");
+  await until(() => alphaPage.evaluate(`Math.abs(devicePixelRatio / ${defaultRatio} - 1.1) < 0.035`), "native zoom 110 percent");
+  await click("[data-zoom='75']");
+  await until(() => alphaPage.evaluate(`Math.abs(devicePixelRatio / ${defaultRatio} - 0.75) < 0.035`), "native zoom 75 percent");
+  await click("[data-zoom='100']");
+  await until(() => alphaPage.evaluate(`Math.abs(devicePixelRatio / ${defaultRatio} - 1) < 0.035`), "native zoom reset");
+  await click("#detail-audio");
+  await until(() => client.evaluate(`gameStatus.get(${JSON.stringify(alpha.id)})?.muted === true`), "native audio muted");
+  await click("#detail-pause");
+  await until(() => client.evaluate("document.querySelector('#detail-pause').textContent.includes('Retomar') && gamePlacement().length === 0"), "WebView suspended");
+  await click("#detail-pause");
+  await until(() => client.evaluate("gamePlacement().length === 1"), "WebView resumed");
+  assert.equal(await alphaPage.evaluate("window.preservedGameState"), "running");
+  await click("#detail-detach");
+  await until(() => client.evaluate("document.querySelector('#detail-detach').textContent.includes('Reintegrar') && gamePlacement().length === 0"), "WebView detached");
+  await click("#detail-detach");
+  await until(() => client.evaluate("gamePlacement().length === 1"), "WebView attached again");
+  assert.equal(await alphaPage.evaluate("window.preservedGameState"), "running");
+  await until(() => client.evaluate("/MB/.test(document.querySelector('#tab-ram').textContent) && /%/.test(document.querySelector('#tab-cpu').textContent)"), "RAM and CPU from real processes", 22000);
+  await screenshot("detalhes.png");
+  alphaPage.socket.close();
+  await click("[data-action=gameReload]");
+  await until(() => visits.some((visit) => visit.name === "alpha" && visit.cookie === "idle_session=alpha"), "Alpha session retained");
+  log("single-screen tabs and grid, independent rails, focus mode, and game state across overlays");
+  log("native 75–110% zoom, per-account audio, real CPU/RAM, pause, and detachable WebView without reloading");
+
+  siteUnavailable = true;
+  await click(".desk-actions [data-action=gameReload]");
+  await until(() => client.evaluate("document.querySelector('#detail-status').textContent.includes('Reconectando')"), "temporary outage detected");
+  siteUnavailable = false;
+  await until(() => client.evaluate("document.querySelector('#activity-reconnect').textContent.includes('1 recuperação')"), "automatic reconnection and activity counter", 19000);
+  assert.match(await client.evaluate("document.querySelector('#activity-reconnect').textContent"), /1 interrupção/u);
+  log("automatic reconnect after real HTTP 503 keeps cookies and records interruption and recovery");
+
+  if (process.env.IDLEDECK_TEST_PROBE) {
+    siteUnavailable = true;
+    await until(() => client.evaluate("document.querySelector('#detail-status').textContent.includes('Reconectando')"), "health check notices the outage on an already-loaded page", 55000);
+    siteUnavailable = false;
+    await until(() => client.evaluate("document.querySelector('#activity-reconnect').textContent.includes('2 recuperações')"), "health check recovery", 18000);
+    log("background health check detects a site outage without user navigation and reconnects on recovery");
+  }
+
+  const betaClose = `.desk-tab [data-action=deleteAccount][data-id="${beta.id}"]`;
+  await click(betaClose);
+  await until(() => client.evaluate("document.querySelector('#confirm-action-dialog').open"), "tab X opens the permanent deletion warning");
+  await clickAt(2, 2);
+  await until(() => client.evaluate("!document.querySelector('#confirm-action-dialog').open"), "outside click cancels account deletion");
+  assert.equal(await client.evaluate("document.querySelectorAll('.desk-tab').length"), 2);
+  assert.ok((await deck("state")).accounts.some((account) => account.id === beta.id));
+  await add("Descartável", `${base}?account=delete-test`);
+  const disposableAccount = (await deck("state")).accounts.find((account) => account.name === "Descartável");
+  await until(() => visits.some((visit) => visit.name === "delete-test"), "disposable account has a loaded game and session cookie");
+  const disposableProfile = join(data, "Perfis", "EBWebView", `WV2Profile_conta${disposableAccount.id.replaceAll("-", "")}`);
+  await access(disposableProfile);
+  const loginGame = await findTarget("Perfis", (url) => url === `${base}?account=delete-test`, "disposable game for unfinished sign-in");
+  await until(() => client.evaluate(`!placingGames && JSON.parse(sentPlacement).games.some(game => game.id === "${disposableAccount.id}")`), "sign-in game placed in the viewport");
+  const loginPage = new DebugPage(loginGame.webSocketDebuggerUrl);
+  await until(() => loginPage.evaluate("Boolean(document.querySelector('#test-sign-in'))"), "sign-in link rendered");
+  const link = await loginPage.evaluate("(() => { const box = document.querySelector('#test-sign-in').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()");
+  await loginPage.command("Input.dispatchMouseEvent", { type: "mousePressed", ...link, button: "left", clickCount: 1 });
+  await loginPage.command("Input.dispatchMouseEvent", { type: "mouseReleased", ...link, button: "left", clickCount: 1 });
+  const signInPopup = await findTarget("Perfis", (url) => url === `${base}unfinished-sign-in`, "unfinished sign-in popup");
+  const passwordPage = new DebugPage(signInPopup.webSocketDebuggerUrl);
+  assert.equal(await passwordPage.evaluate("document.querySelector('input[type=password]').value"), "");
+  const disposableClose = `.desk-tab [data-action=deleteAccount][data-id="${disposableAccount.id}"]`;
+  await click(disposableClose);
+  await until(() => client.evaluate("document.querySelector('#confirm-action-dialog').open"), "permanent-delete warning on the disposable game's X");
+  assert.match(await client.evaluate("document.querySelector('#confirm-action-title').textContent"), /Descartável/);
+  assert.match(await client.evaluate("document.querySelector('#confirm-action-dialog').textContent"), /logins.*permanente/s);
+  await click("#confirm-action-dialog [data-action=close]");
+  assert.equal((await deck("state")).accounts.length, 3);
+  assert.equal(await passwordPage.evaluate("document.querySelector('input[type=password]').value"), "");
+  await click(disposableClose);
+  await until(() => client.evaluate("document.querySelector('#confirm-action-dialog').open"), "second permanent-delete warning");
+  await click("#perform-confirmed");
+  await until(() => client.evaluate("document.querySelectorAll('.desk-tab').length === 2 && document.querySelectorAll('.account-item').length === 2"), "confirmed X removes the account from the workspace and library");
+  assert.deepEqual((await deck("state")).accounts.map((account) => account.id), [alpha.id, beta.id]);
+  await until(() => passwordPage.socket.readyState === WebSocket.CLOSED && loginPage.socket.readyState === WebSocket.CLOSED, "both game and sign-in windows close after deletion");
+  assert.equal(app.exitCode, null);
+  const backup = await readFile(join(data, "contas.json.bak"), "utf8").catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return "";
+  });
+  assert.ok(!backup.includes(disposableAccount.id), "deleted identity must not be restored from a settings backup");
+  await click(".desk-tab [data-action=focusGame]");
+  log("the tab X safely closes an unfinished login and permanently deletes the profile after confirmation");
+
+  const disposableGroup = await addGroup("Grupo descartável");
+  await add("Sessão descartável A", `${base}?account=group-test-a`, disposableGroup.id);
+  await add("Sessão descartável B", `${base}?account=group-test-b`, disposableGroup.id);
+  const groupAccounts = (await deck("state")).accounts.filter(account => account.groupId === disposableGroup.id);
+  assert.equal(groupAccounts.length, 2);
+  const groupGameTarget = await findTarget("Perfis", url => url === `${base}?account=group-test-a`, "disposable group has a running profile");
+  const groupGamePage = new DebugPage(groupGameTarget.webSocketDebuggerUrl);
+  await groupGamePage.opened;
+  await click(`[data-action=editGroup][data-id="${disposableGroup.id}"]`);
+  await until(() => client.evaluate("document.querySelector('#group-dialog').open"), "edit disposable group");
+  await click("#delete-group");
+  assert.match(await client.evaluate("document.querySelector('#confirm-action-description').textContent"), /2 contas/u);
+  await click("#confirm-action-dialog [data-action=close]");
+  assert.equal((await deck("state")).accounts.filter(account => account.groupId === disposableGroup.id).length, 2);
+  await click("#delete-group");
+  await click("#perform-confirmed");
+  await until(async () => !(await deck("state")).groups.some(group => group.id === disposableGroup.id), "remove group and its accounts");
+  assert.deepEqual((await deck("state")).accounts.map(account => account.id), [alpha.id, beta.id]);
+  await until(() => groupGamePage.socket.readyState === WebSocket.CLOSED, "deleted group's page closed");
+  log("group deletion confirms the count and removes the associated accounts and profiles");
+
+  await click("#detail-extensions");
+  await until(() => client.evaluate("document.querySelector('#extensions-dialog').open"), "extensions modal opened over workspace");
+  assert.equal(await client.evaluate("gamePlacement().length"), 0);
+  await value("#store-link", "https://example.com/detail/test/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  await click("#install-submit");
+  await until(() => client.evaluate("document.querySelector('#install-result').classList.contains('is-error')"), "untrusted store URL rejected");
+  const chromeUrl = "https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh";
+  const edgeUrl = "https://microsoftedge.microsoft.com/addons/detail/ublock-origin-lite/cimighlppcgcoapaliogpjjdehbnofhn";
+  await value("#store-link", chromeUrl);
+  await click('#install-target input[value="all"]');
+  await click("#install-submit");
+  await until(() => client.evaluate("!document.querySelector('#install-submit').disabled"), "bulk Chrome Web Store installation", 60000);
+  assert.match(await client.evaluate("document.querySelector('#install-result').textContent"), /instalada em 2 contas/u);
+  const bulk = JSON.parse(await readFile(join(data, "contas.json"), "utf8")).extensions;
+  assert.deepEqual(bulk.map((item) => item.accountId), [alpha.id, beta.id]);
+  const chromeId = "ddkjiahejlhfcafbddmgiahcphecmpfh";
+  const edgeId = "cimighlppcgcoapaliogpjjdehbnofhn";
+  const first = (await deck("extensions", { id: alpha.id })).installed.find((item) => item.id === chromeId);
+  assert.equal(first.isEnabled, true);
+  assert.equal(first.hasPopup, true);
+  assert.equal(first.hasOptions, true);
+  await until(() => client.evaluate("document.querySelector('.extension-mark img')?.naturalWidth > 0"), "installed extension icon loaded");
+  assert.equal(await client.evaluate("document.querySelector('#extension-count').textContent"), "1");
+  assert.equal(await client.evaluate("document.querySelector('#extension-account')"), null);
+  const chromeChip = (id) => `#extension-list [data-action=toggleExtension][data-extension-id="${chromeId}"][data-id="${id}"]`;
+  const enabled = (id) => client.evaluate(`document.querySelector(${JSON.stringify(chromeChip(id))})?.getAttribute('aria-pressed')`);
+  const chromeBulk = `#extension-list [data-action=setExtensionAll][data-extension-id="${chromeId}"]`;
+  assert.equal(await enabled(alpha.id), "true");
+  assert.equal(await enabled(beta.id), "true");
+  await click(chromeChip(alpha.id));
+  await until(async () => (await enabled(alpha.id)) === "false", "disable only Alpha on its extension chip");
+  assert.equal(await enabled(beta.id), "true");
+  await click(chromeBulk);
+  await until(async () => (await enabled(beta.id)) === "false", "disable the extension in all accounts from a mixed state");
+  assert.equal(await enabled(alpha.id), "false");
+  await click(chromeBulk);
+  await until(async () => (await enabled(alpha.id)) === "true" && (await enabled(beta.id)) === "true", "enable the extension in all installed accounts");
+  await click(`.extension-row [data-action=manageExtension][data-extension-id="${chromeId}"]`);
+  await click(`#extension-profile-list [data-action=popup][data-id="${alpha.id}"]`);
+  const popup = await findTarget("Perfis", (url) => url.startsWith(`chrome-extension://${chromeId}/`) && url.includes("popup"), "extension popup opened in the app");
+  const popupPage = new DebugPage(popup.webSocketDebuggerUrl);
+  assert.equal(await popupPage.evaluate("typeof chrome.runtime.getManifest === 'function'"), true);
+  await popupPage.evaluate("void setTimeout(() => window.close(), 50)");
+  popupPage.socket.close();
+  await click(`#extension-profile-list [data-action=options][data-id="${alpha.id}"]`);
+  const options = await findTarget("Perfis", (url) => url.startsWith(`chrome-extension://${chromeId}/`) && !url.includes("popup"), "extension options opened in the app");
+  const optionsPage = new DebugPage(options.webSocketDebuggerUrl);
+  assert.match(await optionsPage.evaluate("chrome.runtime.getManifest().version"), /^\d/);
+  await optionsPage.evaluate("void setTimeout(() => window.close(), 50)");
+  optionsPage.socket.close();
+  await click("#extension-accounts-dialog [data-action=close]");
+
+  const single = await deck("install", { url: edgeUrl, target: beta.id });
+  assert.equal(single.installed, 1, JSON.stringify(single));
+  assert.equal((await deck("extensions", { id: alpha.id })).installed.some((item) => item.id === edgeId), false);
+  assert.equal((await deck("extensions", { id: beta.id })).installed.some((item) => item.id === edgeId), true);
+  assert.equal((await deck("extensionToggle", { id: beta.id, extensionId: edgeId })).installed.find((item) => item.id === edgeId).isEnabled, false);
+  assert.equal((await deck("extensionToggle", { id: beta.id, extensionId: edgeId })).installed.find((item) => item.id === edgeId).isEnabled, true);
+  await screenshot("extensoes.png");
+  log("signed Chrome and Edge store packages, one or all accounts, popup and options pages, and per-profile enable/disable");
+
+  await click("#extensions-dialog [data-action=close]");
+  await until(() => client.evaluate("document.querySelector('#extension-shortcuts img')?.naturalWidth > 0"), "toolbar installed extension icon loaded");
+  assert.equal(await client.evaluate("document.querySelector('.zoom-controls').nextElementSibling.id"), "extension-shortcuts");
+  await click(`#extension-shortcuts [data-extension-id="${chromeId}"]`);
+  const direct = await findTarget("Perfis", (url) => url === options.url, "clicking toolbar icon opens or focuses the extension settings");
+  const directPage = new DebugPage(direct.webSocketDebuggerUrl);
+  assert.match(await directPage.evaluate("chrome.runtime.getManifest().version"), /^\d/);
+  await directPage.evaluate("void setTimeout(() => window.close(), 50)");
+  directPage.socket.close();
+  await click(`.desk-tab [data-action=focusGame][data-id="${beta.id}"]`);
+  await until(() => client.evaluate("document.querySelectorAll('#extension-shortcuts button').length === 2"), "toolbar changes with the active account");
+  await click(".desk-actions [data-action=extensions]");
+  const edgeToggle = `#extension-list [data-action=toggleExtension][data-extension-id="${edgeId}"]`;
+  await until(() => client.evaluate(`Boolean(document.querySelector(${JSON.stringify(edgeToggle)}))`), "selected account extension list");
+  await click(edgeToggle);
+  await until(() => client.evaluate("document.querySelectorAll('#extension-shortcuts button').length === 1"), "toolbar hides disabled extension");
+  await until(() => client.evaluate(`document.querySelector(${JSON.stringify(edgeToggle)})?.getAttribute('aria-pressed') === 'false'`), "disabled extension control refreshed");
+  await click(edgeToggle);
+  await until(() => client.evaluate("document.querySelectorAll('#extension-shortcuts button').length === 2"), "toolbar restores enabled extension");
+  await click("#extensions-dialog [data-action=close]");
+  await click(`.desk-tab [data-action=focusGame][data-id="${alpha.id}"]`);
+  log("extension icons are between zoom and the manager, scoped to the active tab, and open real options");
+
+  const cockpitId = "olccbpdjdkbfgondiiaicmlifhbcggmk";
+  await click(".desk-actions [data-action=extensions]");
+  await until(() => client.evaluate("document.querySelector('#extensions-dialog').open"), "open extension manager for the standalone panel");
+  await value("#store-link", `https://chromewebstore.google.com/detail/rotom-sniper/${cockpitId}`);
+  await click("#install-submit");
+  await until(() => client.evaluate("!document.querySelector('#install-submit').disabled"), "install Rotom Sniper from the store", 65000);
+  const cockpit = (await deck("extensions", { id: alpha.id })).installed.find((item) => item.id === cockpitId);
+  assert.equal(cockpit?.hasPanel, true);
+  assert.equal(cockpit.hasOptions, false);
+  assert.equal(cockpit.hasPopup, false);
+  const cockpitManagement = `#extension-list [data-action=manageExtension][data-extension-id="${cockpitId}"]`;
+  await until(() => client.evaluate(`Boolean(document.querySelector(${JSON.stringify(cockpitManagement)}))`), "the standalone extension is listed");
+  await click(cockpitManagement);
+  const panel = `#extension-profile-list [data-action=options][data-extension-id="${cockpitId}"][data-id="${alpha.id}"]`;
+  await until(() => client.evaluate(`document.querySelector(${JSON.stringify(panel)})?.textContent === 'Abrir painel'`), "standalone panel is listed in the manager");
+  await click(panel);
+  const panelPage = await findTarget("Perfis", (url) => url === `chrome-extension://${cockpitId}/cockpit.html`, "open the packaged cockpit page");
+  const cockpitPage = new DebugPage(panelPage.webSocketDebuggerUrl);
+  assert.equal(await cockpitPage.evaluate("chrome.runtime.id"), cockpitId);
+  assert.match(await cockpitPage.evaluate("document.title"), /Cockpit/u);
+  cockpitPage.socket.close();
+  await click("#extension-accounts-dialog [data-action=close]");
+  await click("#extensions-dialog [data-action=close]");
+  const shortcut = `#extension-shortcuts [data-extension-id="${cockpitId}"]`;
+  await until(() => client.evaluate(`document.querySelector(${JSON.stringify(shortcut + " img")})?.naturalWidth > 0`), "the standalone panel has an extension icon");
+  await click(shortcut);
+  const focusedPanel = await findTarget("Perfis", (url) => url === panelPage.url, "toolbar reuses the cockpit window");
+  assert.equal(focusedPanel.webSocketDebuggerUrl, panelPage.webSocketDebuggerUrl);
+  log("Rotom Sniper opens its own verified panel from the manager and the toolbar even without a declared popup");
+
+  await click(".account-item [data-action=edit]");
+  await click("#archive-account");
+  await click("#confirm-dialog [data-action=archive]");
+  await until(() => client.evaluate("document.querySelectorAll('.account-item').length === 1 && !document.querySelector('#account-dialog').open"), "archive applied");
+  assert.ok((await deck("state")).accounts[0].archived);
+  await click("#archive-button");
+  await click("#archive-list [data-action=restore]");
+  await until(() => client.evaluate("document.querySelectorAll('.account-item').length === 2 && document.querySelectorAll('.desk-tab').length === 2"), "restoring a profile opens its tab again");
+  assert.equal((await deck("state")).accounts[0].id, alpha.id);
+  assert.deepEqual(client.errors, []);
+  log("archiving and restoring preserve the same browser profile");
+
+  await click(`.desk-tab [data-action=focusGame][data-id="${alpha.id}"]`);
+  await dragTab(alpha.id, beta.id, true);
+  await until(() => client.evaluate(`layout.tabOrder[0] === ${JSON.stringify(beta.id)}`), "reordered tabs persisted");
+  await click(".top-tools [data-action=toggleDetails]");
+  await click(".top-tools [data-action=toggleToolbar]");
+  await client.evaluate("localStorage.setItem(layoutKey, JSON.stringify({ ...layout, focus: true, focusPanels: ['details'] }))");
+  await click(".statusbar [data-action=exit]");
+  await until(() => client.evaluate("document.querySelector('#confirm-action-dialog').open && document.querySelector('#confirm-action-title').textContent.includes('GhostDeck')"), "closing the app prompts while sessions are open");
+  await click("#confirm-action-dialog [data-action=close]");
+  assert.equal(app.exitCode, null);
+  log("closing the main window warns when game tabs are open and can be cancelled");
+  await selectLanguage("es-ES");
+  await stop();
+  await until(() => access(disposableProfile).then(() => false, (error) => {
+    if (error.code !== "ENOENT") throw error;
+    return true;
+  }), "deleted WebView2 profile was removed from the portable data folder");
+  const before = visits.length;
+  await start();
+  assert.equal(await client.evaluate("layout.tabOrder[0]"), beta.id);
+  assert.equal(await client.evaluate("document.querySelector('.desk-tab.active').dataset.account"), alpha.id);
+  assert.deepEqual(await client.evaluate("[...document.querySelectorAll('.desk-tab')].map(tab => tab.dataset.account)"), [beta.id, alpha.id]);
+  assert.deepEqual(await libraryOrder(), [beta.id, alpha.id]);
+  assert.deepEqual(await visiblePanels(), ["library"]);
+  assert.equal(await client.evaluate("'focus' in layout || 'focusPanels' in layout"), false);
+  assert.equal(await client.evaluate("document.querySelector('#details').inert"), true);
+  assert.equal(await client.evaluate("document.querySelector('#desk-actions').inert"), true);
+  assert.equal(await client.evaluate("document.querySelector('[data-action=toggleToolbar]').getAttribute('aria-pressed')"), "false");
+  const restored = await deck("state");
+  assert.equal(restored.language, "es-ES");
+  assert.equal(await client.evaluate("document.querySelector('#language-code').textContent"), "ES");
+  await selectLanguage("pt-BR");
+  assert.equal(restored.accounts.length, 2);
+  assert.equal(restored.accounts[0].name, "Artemis Prime");
+  assert.equal(restored.accounts[0].muted, true);
+  assert.equal(restored.accounts[0].zoom, 100);
+  assert.equal((await deck("extensions", { id: beta.id })).installed.filter((item) => [chromeId, edgeId].includes(item.id)).length, 2);
+  assert.equal((await deck("extensionRemove", { id: beta.id, extensionId: edgeId })).installed.some((item) => item.id === edgeId), false);
+  assert.equal((await deck("extensions", { id: alpha.id })).installed.some((item) => item.id === chromeId), true);
+  await until(() => ["alpha", "beta"].every((name) => visits.slice(before).some((visit) => visit.name === name && visit.cookie === `idle_session=${name}`)), "both games restart automatically with isolated cookies");
+  assert.ok(!visits.slice(before).some((visit) => visit.name === "delete-test"));
+  assert.deepEqual(client.errors, []);
+  await deck("extensionToggle", { id: beta.id, extensionId: chromeId });
+  log("restart preserves portable accounts, cookies, extensions, and layout preferences");
+
+  await stop();
+  legacy = data;
+  const legacySettings = join(legacy, "contas.json");
+  const old = JSON.parse(await readFile(legacySettings, "utf8"));
+  const oldEntry = old.extensions.find((item) => item.accountId === alpha.id);
+  delete oldEntry.boundRoot;
+  delete oldEntry.enabled;
+  const originalJson = JSON.stringify(old);
+  await writeFile(legacySettings, originalJson);
+  await useExecutable("update");
+  const beforeImportPlay = visits.length;
+  await start();
+  assert.equal((await deck("state")).accounts[0].id, alpha.id);
+  await until(() => visits.slice(beforeImportPlay).some((visit) => visit.cookie === "idle_session=alpha"), "cookie from legacy profile");
+  assert.equal((await deck("extensions", { id: alpha.id })).installed.find((item) => item.id === chromeId).isEnabled, true);
+  assert.equal((await deck("extensions", { id: beta.id })).installed.find((item) => item.id === chromeId).isEnabled, false);
+  const portable = JSON.parse(await readFile(join(data, "contas.json"), "utf8"));
+  assert.ok(portable.extensions.every((item) => item.boundRoot === data));
+  assert.equal(await readFile(legacySettings, "utf8"), originalJson);
+  log("first launch imports the old layout of data and rebinds extensions to their portable paths");
+
+  if (process.env.GHOSTDECK_TEST_POKEIDLE) {
+    const site = "https://pokeidle.io/";
+    await add("PokéIdle sem login", site);
+    const gameAccount = (await deck("state")).accounts.find((account) => account.name === "PokéIdle sem login");
+    const gameTarget = await findTarget("Perfis", (url) => url.startsWith(site), "signed-out PokéIdle page");
+    const gamePage = new DebugPage(gameTarget.webSocketDebuggerUrl);
+    const otherTarget = await findTarget("Perfis", (url) => url === `${base}?account=beta`, "unrelated account for extension filtering");
+    const otherPage = new DebugPage(otherTarget.webSocketDebuggerUrl);
+    await otherPage.evaluate("window.unrelatedPageStayedLoaded = true");
+    const attached = "typeof window.getRotomItem === 'function'";
+    const readGame = async (expression) => gamePage.evaluate(expression).catch(() => false);
+    await until(() => readGame("document.readyState === 'complete'"), "game fully loaded before extension installation");
+    assert.equal(await readGame(attached), false);
+    const installed = await deck("install", { url: `https://chromewebstore.google.com/detail/rotom-sniper/${cockpitId}`, target: "all" });
+    assert.equal(installed.failures.length, 0);
+    await until(() => readGame(attached), "Rotom Sniper attaches to the existing game page without a manual reload", 25000);
+    assert.equal(await otherPage.evaluate("window.unrelatedPageStayedLoaded"), true);
+    await deck("extensionOptions", { id: gameAccount.id, extensionId: cockpitId });
+    const panelTarget = await findTarget("Perfis", (url) => url === `chrome-extension://${cockpitId}/cockpit.html`, "panel for the signed-out game");
+    const panelDebug = new DebugPage(panelTarget.webSocketDebuggerUrl);
+    await until(() => panelDebug.evaluate("!!document.querySelector('#aviso-sem-jogo')").catch(() => false), "panel scripts ready");
+    const response = await panelDebug.evaluate(`new Promise(resolve => {
+      chrome.tabs.query({}, tabs => {
+        const game = tabs.find(tab => tab.url?.startsWith('https://pokeidle.io/'));
+        if (!game) return resolve(null);
+        chrome.tabs.sendMessage(game.id, { action: 'UPDATE_SNIPER_RULES', rules: [] }, result => {
+          if (chrome.runtime.lastError) return resolve(null);
+          resolve(result);
+        });
+      });
+    })`);
+    assert.deepEqual(response, { ok: true });
+    await panelDebug.evaluate("void setTimeout(() => window.close(), 50)");
+    panelDebug.socket.close();
+    await deck("extensionToggle", { id: gameAccount.id, extensionId: cockpitId });
+    await until(() => readGame("document.readyState === 'complete' && typeof window.getRotomItem === 'undefined'"), "disabling the extension clears its injected scripts", 45000);
+    await deck("extensionToggle", { id: gameAccount.id, extensionId: cockpitId });
+    await until(() => readGame(attached), "enabling the extension restores its page connection", 60000);
+    await deck("extensionRemove", { id: gameAccount.id, extensionId: cockpitId });
+    await until(() => readGame("document.readyState === 'complete' && typeof window.getRotomItem === 'undefined'"), "removing the extension clears its injected scripts", 45000);
+    gamePage.socket.close();
+    otherPage.socket.close();
+    log("Rotom Sniper connects to the signed-out game on install and enable and leaves unrelated pages loaded");
+  }
+} finally {
+  await stop();
+  game.closeAllConnections();
+  game.close();
+}

@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>GhostDeck</title>
+  <link rel="icon" type="image/png" href="ghostdeck.png">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div class="desk-layout has-library has-details" id="desk-layout">
+    <div class="rail-slot library-slot">
+      <aside class="rail library" id="library" aria-labelledby="library-heading">
+        <header class="rail-heading">
+          <div class="rail-title">
+            <span class="icon i-library" aria-hidden="true"></span>
+            <h2 id="library-heading">Biblioteca</h2>
+            <span id="account-count" class="count" aria-label="Total de contas">0</span>
+          </div>
+          <button class="button button-icon" type="button" data-action="toggleLibrary" aria-label="Ocultar biblioteca" title="Ocultar biblioteca"><span class="icon i-close" aria-hidden="true"></span></button>
+        </header>
+        <button type="button" class="button button-secondary library-add" data-action="addGroup"><span class="icon i-plus" aria-hidden="true"></span>Novo grupo</button>
+        <p id="library-empty" class="rail-note" hidden>Crie um grupo para organizar suas contas.</p>
+        <div id="account-list" class="account-list"></div>
+        <div class="rail-footer">
+          <button class="button button-quiet" type="button" data-action="extensions"><span class="icon i-puzzle" aria-hidden="true"></span><span class="rail-link-label">Extensões</span></button>
+          <button class="button button-quiet" type="button" data-action="archives" id="archive-button" hidden><span class="icon i-archive" aria-hidden="true"></span><span class="rail-link-label">Contas arquivadas</span><span id="archive-count"></span></button>
+          <button class="button button-quiet" type="button" data-action="settings" aria-haspopup="dialog" aria-controls="settings-dialog"><span class="icon i-settings" aria-hidden="true"></span><span class="rail-link-label">Configurações</span></button>
+          <button class="button button-quiet language-button" type="button" data-action="language" aria-haspopup="dialog" aria-controls="language-dialog"><span class="icon i-globe" aria-hidden="true"></span><span class="rail-link-label">Idioma</span><span id="language-code" aria-hidden="true">PT</span></button>
+        </div>
+      </aside>
+    </div>
+
+    <main id="workspace-page" class="workspace" aria-label="Área de jogos">
+      <div class="desk-header">
+        <div class="view-modes" role="group" aria-label="Organização dos jogos">
+          <button type="button" class="button button-icon mode-button" data-action="singleMode" aria-pressed="true" aria-label="Um jogo por vez" title="Um jogo por vez"><span class="icon i-single" aria-hidden="true"></span></button>
+          <button type="button" class="button button-icon mode-button" data-action="gridMode" aria-pressed="false" aria-label="Mostrar jogos em grade" title="Mostrar jogos em grade"><span class="icon i-grid" aria-hidden="true"></span></button>
+        </div>
+        <div class="desk-tab-area">
+          <div class="desk-tabs" id="desk-tabs" role="group" aria-label="Abas das contas"></div>
+          <button type="button" class="button button-icon" id="desk-add" data-action="add" aria-label="Nova conta" title="Nova conta"><span class="icon i-plus" aria-hidden="true"></span></button>
+        </div>
+        <div class="top-tools" role="group" aria-label="Painéis da área de trabalho">
+          <button class="button button-icon" type="button" data-action="toggleLibrary" aria-controls="library" aria-pressed="true" aria-label="Biblioteca" title="Mostrar ou ocultar a biblioteca"><span class="icon i-library" aria-hidden="true"></span></button>
+          <button class="button button-icon" type="button" data-action="toggleToolbar" aria-controls="desk-actions" aria-pressed="true" aria-label="Barra de navegação" title="Mostrar ou ocultar a barra de navegação"><span class="icon i-toolbar" aria-hidden="true"></span></button>
+          <button class="button button-icon" type="button" data-action="toggleDetails" aria-controls="details" aria-pressed="true" aria-label="Detalhes" title="Mostrar ou ocultar os detalhes"><span class="icon i-details" aria-hidden="true"></span></button>
+        </div>
+      </div>
+      <div class="desk-actions-slot">
+        <div class="desk-actions-clip">
+          <div class="desk-actions" id="desk-actions" inert>
+            <button type="button" class="button button-icon" data-action="gameReload" aria-label="Recarregar jogo" title="Recarregar jogo"><span class="icon i-refresh" aria-hidden="true"></span></button>
+            <button type="button" class="button button-icon" data-action="gameHome" aria-label="Ir ao endereço inicial" title="Ir ao endereço inicial"><span class="icon i-home" aria-hidden="true"></span></button>
+            <span id="desk-host" class="desk-host"></span>
+            <span id="desk-status" class="desk-status" hidden></span>
+            <div class="zoom-controls" role="group" aria-label="Zoom da aba">
+              <button type="button" class="button button-icon" data-action="zoomDown" aria-label="Diminuir zoom" title="Diminuir zoom"><span class="icon i-minus" aria-hidden="true"></span></button>
+              <output id="zoom-value" aria-label="Zoom atual">100%</output>
+              <button type="button" class="button button-icon" data-action="zoomUp" aria-label="Aumentar zoom" title="Aumentar zoom"><span class="icon i-plus" aria-hidden="true"></span></button>
+              <button type="button" class="button button-quiet zoom-preset" data-action="zoomPreset" data-zoom="75" aria-pressed="false" aria-label="Zoom de 75%">75%</button>
+              <button type="button" class="button button-quiet zoom-preset" data-action="zoomPreset" data-zoom="100" aria-pressed="true" aria-label="Voltar ao zoom de 100%">100%</button>
+            </div>
+            <div id="extension-shortcuts" class="extension-shortcuts" role="group" aria-label="Atalhos das extensões da aba" hidden></div>
+            <button type="button" class="button button-quiet" data-action="extensions"><span class="icon i-puzzle" aria-hidden="true"></span><span class="tool-label">Extensões</span></button>
+          </div>
+        </div>
+      </div>
+      <div class="stage-wrap">
+        <div class="game-stage" id="game-stage" hidden></div>
+        <div class="desk-empty" id="empty-accounts">
+          <div class="empty-cover" aria-hidden="true"></div>
+          <div class="empty-content">
+            <img class="empty-icon" src="ghostdeck.png" alt="" width="46" height="46">
+            <h1>Adicione sua primeira conta</h1>
+            <p>Use o endereço do jogo e faça login na aba da conta.</p>
+            <div class="empty-actions">
+              <button type="button" class="button button-secondary" id="empty-add" data-action="add"><span class="icon i-plus" aria-hidden="true"></span>Nova conta</button>
+            </div>
+            <div id="startup-error" class="inline-error" role="alert" hidden></div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <div class="rail-slot details-slot">
+      <aside class="rail details" id="details" aria-labelledby="details-heading">
+        <div class="rail-heading"><div class="rail-title"><span class="icon i-details" aria-hidden="true"></span><h2 id="details-heading">Detalhes da conta</h2></div><button class="button button-icon" type="button" data-action="toggleDetails" aria-label="Ocultar detalhes" title="Ocultar detalhes"><span class="icon i-close" aria-hidden="true"></span></button></div>
+        <div class="rail-note" id="no-details">Selecione uma conta na biblioteca.</div>
+        <div id="account-details" hidden>
+          <div class="detail-profile" id="detail-profile"><span class="detail-avatar" id="detail-avatar" aria-hidden="true"></span><div class="detail-identity"><h3 id="detail-name"></h3><p class="detail-host" id="detail-host"></p></div></div>
+          <div class="detail-status"><span class="status-dot" aria-hidden="true"></span><span id="detail-status"></span></div>
+          <div class="detail-controls">
+            <button type="button" class="button button-secondary" id="detail-reload" data-action="gameReload" hidden><span class="icon i-refresh" aria-hidden="true"></span><span class="detail-action-label">Recarregar</span></button>
+            <button type="button" class="button button-secondary" id="detail-home" data-action="gameHome" hidden><span class="icon i-home" aria-hidden="true"></span><span class="detail-action-label">Início</span></button>
+            <button type="button" class="button button-secondary" id="detail-audio" data-action="gameMute"><span class="icon i-audio" aria-hidden="true"></span><span class="detail-action-label">Áudio ligado</span></button>
+            <button type="button" class="button button-secondary" id="detail-detach" data-action="gameDetach" hidden><span class="icon i-detach" aria-hidden="true"></span><span class="detail-action-label">Destacar</span></button>
+            <button type="button" class="button button-secondary" id="detail-edit" data-action="edit"><span class="icon i-edit" aria-hidden="true"></span><span class="detail-action-label">Editar</span></button>
+            <button type="button" class="button button-secondary" id="detail-extensions" data-action="extensions"><span class="icon i-puzzle" aria-hidden="true"></span><span class="detail-action-label">Extensões</span></button>
+            <button type="button" class="button button-secondary" id="detail-pause" data-action="gamePause" hidden><span class="icon i-pause" aria-hidden="true"></span><span class="detail-action-label">Pausar</span></button>
+            <button type="button" class="button button-secondary button-danger" id="detail-delete" data-action="deleteAccount"><span class="icon i-trash" aria-hidden="true"></span><span class="detail-action-label">Excluir</span></button>
+          </div>
+          <section class="detail-section" aria-labelledby="resource-heading">
+            <h4 id="resource-heading">Consumo da aba</h4>
+            <div class="metric-card" title="Memória residente dos processos que renderizam esta aba">
+              <div class="metric-heading"><span class="icon i-memory" aria-hidden="true"></span><span title="Memória privada residente dos processos de renderização associados a esta aba">RAM · renderização</span></div><strong id="tab-ram">—</strong><canvas id="ram-chart" aria-hidden="true"></canvas>
+            </div>
+            <div class="metric-card" title="Percentual da capacidade total do processador usado pelos processos que renderizam esta aba">
+              <div class="metric-heading"><span class="icon i-chip" aria-hidden="true"></span><span>CPU · renderização</span></div><strong id="tab-cpu">—</strong><canvas id="cpu-chart" aria-hidden="true"></canvas>
+            </div>
+          </section>
+          <section class="detail-section" aria-labelledby="activity-heading">
+            <h4 id="activity-heading">Atividade de hoje</h4>
+            <div class="activity-card"><span class="icon i-clock" aria-hidden="true"></span><div><strong id="activity-time">0 min ativa</strong><p id="activity-reconnect">0 interrupções · 0 recuperações</p></div></div>
+          </section>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <footer class="statusbar"><span id="session-count">0 contas abertas</span><div class="status-right"><span id="total-usage" title="RAM privada residente e CPU do GhostDeck e do navegador integrado, incluindo os jogos">RAM — · CPU —</span><button class="button button-quiet" type="button" data-action="data" title="Abrir pasta de dados"><span class="icon i-folder" aria-hidden="true"></span>Pasta de dados</button><button class="button button-quiet" type="button" data-action="exit" aria-label="Sair do GhostDeck"><span class="icon i-exit" aria-hidden="true"></span>Sair</button></div></footer>
+
+  <dialog id="settings-dialog" class="dialog settings-dialog" aria-labelledby="settings-heading" closedby="any">
+    <header class="dialog-heading">
+      <h2 id="settings-heading">Configurações</h2>
+      <button type="button" class="button button-icon" data-action="close" aria-label="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
+    </header>
+    <div class="dialog-body">
+      <div class="settings-option">
+        <div>
+          <label id="startup-label" for="startup-toggle">Iniciar com o Windows</label>
+          <p id="startup-description">Abre o GhostDeck ao entrar na sua conta do Windows.</p>
+        </div>
+        <div class="startup-switch">
+          <input id="startup-toggle" type="checkbox" role="switch" aria-describedby="startup-description startup-message" disabled>
+          <span class="startup-track" aria-hidden="true"></span>
+        </div>
+      </div>
+      <p class="startup-message" id="startup-message" role="status" hidden></p>
+      <div id="startup-error" class="inline-error" role="alert" hidden></div>
+      <button type="button" class="button button-quiet startup-settings-link" data-action="openWindowsStartupSettings">
+        <span class="icon i-detach" aria-hidden="true"></span>Aplicativos de inicialização do Windows
+      </button>
+    </div>
+  </dialog>
+
+  <dialog id="language-dialog" class="dialog language-dialog" aria-labelledby="language-heading" closedby="any">
+    <header class="dialog-heading">
+      <h2 id="language-heading">Alterar idioma</h2>
+      <button type="button" class="button button-icon" data-action="close" aria-label="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
+    </header>
+    <div class="dialog-body language-options">
+      <button class="button button-secondary" type="button" data-action="setLanguage" data-language="pt-BR" aria-pressed="true"><span class="language-abbr" aria-hidden="true">PT</span><span lang="pt-BR">Português (Brasil)</span></button>
+      <button class="button button-secondary" type="button" data-action="setLanguage" data-language="en-US" aria-pressed="false"><span class="language-abbr" aria-hidden="true">EN</span><span lang="en-US">English</span></button>
+      <button class="button button-secondary" type="button" data-action="setLanguage" data-language="es-ES" aria-pressed="false"><span class="language-abbr" aria-hidden="true">ES</span><span lang="es-ES">Español</span></button>
+    </div>
+  </dialog>
+
+  <dialog id="extensions-dialog" class="dialog extension-dialog" aria-labelledby="extensions-heading" closedby="any">
+    <header class="dialog-heading extension-dialog-heading">
+      <div class="extension-dialog-title">
+        <span class="extension-title-icon" aria-hidden="true"><span class="icon i-puzzle"></span></span>
+        <h2 id="extensions-heading">Extensões</h2>
+      </div>
+      <button type="button" class="button button-icon" data-action="close" aria-label="Fechar extensões"><span class="icon i-close" aria-hidden="true"></span></button>
+    </header>
+    <div class="dialog-body extension-dialog-body">
+      <div id="extension-launch-error" class="inline-error" role="alert" hidden></div>
+      <div id="empty-extensions" class="inline-note extension-empty" hidden>
+        <p>Crie uma conta para instalar extensões.</p>
+        <button type="button" class="button button-primary" data-action="add"><span class="icon i-plus" aria-hidden="true"></span>Nova conta</button>
+      </div>
+
+      <div id="extension-tools" class="extension-tools" hidden>
+        <form class="install-panel" id="install-form" aria-labelledby="install-heading">
+          <h3 id="install-heading">Instalar por link</h3>
+          <p>Chrome Web Store e Microsoft Edge Add-ons</p>
+          <div class="install-fields">
+            <label class="field field-link"><span>Link da extensão</span><input id="store-link" name="url" type="text" inputmode="url" required maxlength="2048" placeholder="Cole o link da loja" spellcheck="false" autocomplete="off"></label>
+            <button type="submit" class="button button-primary" id="install-submit"><span class="icon i-plus" aria-hidden="true"></span>Instalar</button>
+          </div>
+          <fieldset class="install-target">
+            <legend>Instalar em</legend>
+            <div class="install-target-options" id="install-target"></div>
+          </fieldset>
+          <div id="install-result" class="install-result" role="status" hidden></div>
+        </form>
+
+        <section class="managed-panel" aria-labelledby="installed-heading">
+          <header class="extension-heading">
+            <div class="installed-heading">
+              <h3 id="installed-heading">Instaladas</h3><span id="extension-count" class="count" aria-label="Total de extensões instaladas" hidden></span>
+            </div>
+          </header>
+          <div id="extension-list" class="extension-list" aria-live="polite"></div>
+        </section>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="group-dialog" class="dialog" aria-labelledby="group-dialog-title" closedby="any">
+    <form id="group-form">
+      <div class="dialog-heading">
+        <h2 id="group-dialog-title">Novo grupo</h2>
+        <button type="button" class="button button-icon" data-action="close" aria-label="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
+      </div>
+      <div class="dialog-body">
+        <label class="field"><span>Nome do grupo</span><input type="text" name="name" id="group-name" required maxlength="48" autocomplete="off" autofocus></label>
+        <div id="group-error" class="inline-error" role="alert" hidden></div>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="button button-secondary" data-action="close">Cancelar</button>
+        <button type="button" class="button button-quiet" id="delete-group" data-action="deleteGroup" hidden>Excluir grupo</button>
+        <button type="submit" class="button button-primary" id="save-group">Criar grupo</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="account-dialog" class="dialog" aria-labelledby="account-dialog-title" closedby="any">
+    <form id="account-form">
+      <div class="dialog-heading">
+        <div><h2 id="account-dialog-title">Nova conta</h2><p>O perfil guarda os logins e as extensões desta conta.</p></div>
+        <button type="button" class="button button-icon" data-action="close" aria-label="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
+      </div>
+      <div class="dialog-body">
+        <label class="field"><span>Nome da conta</span><input name="name" id="account-name" required maxlength="48" placeholder="Ex. Minha conta principal" autocomplete="off" autofocus></label>
+        <label class="field"><span>Endereço do jogo</span><input name="url" id="account-url" type="text" inputmode="url" required maxlength="2048" placeholder="https://endereco-do-jogo.com" autocomplete="off" spellcheck="false"></label>
+        <label class="field" id="account-group-field"><span>Grupo</span><select name="groupId" id="account-group"></select></label>
+        <fieldset class="color-field">
+          <legend>Cor do perfil</legend>
+          <div class="colors">
+            <label class="swatch"><input type="radio" name="color" value="ember" checked><span class="tone-ember" title="Coral" aria-hidden="true"></span><span class="sr-only">Coral</span></label>
+            <label class="swatch"><input type="radio" name="color" value="violet"><span class="tone-violet" title="Violeta" aria-hidden="true"></span><span class="sr-only">Violeta</span></label>
+            <label class="swatch"><input type="radio" name="color" value="ocean"><span class="tone-ocean" title="Azul" aria-hidden="true"></span><span class="sr-only">Azul</span></label>
+            <label class="swatch"><input type="radio" name="color" value="fern"><span class="tone-fern" title="Verde" aria-hidden="true"></span><span class="sr-only">Verde</span></label>
+            <label class="swatch"><input type="radio" name="color" value="ochre"><span class="tone-ochre" title="Dourado" aria-hidden="true"></span><span class="sr-only">Dourado</span></label>
+            <label class="swatch"><input type="radio" name="color" value="rose"><span class="tone-rose" title="Rosa" aria-hidden="true"></span><span class="sr-only">Rosa</span></label>
+          </div>
+        </fieldset>
+        <div id="account-error" class="inline-error" role="alert" hidden></div>
+      </div>
+      <div class="dialog-footer">
+        <button class="button button-quiet button-archive" data-action="confirmArchive" type="button" id="archive-account" hidden>Arquivar conta</button>
+        <button class="button button-secondary" data-action="close" type="button">Cancelar</button>
+        <button class="button button-primary" type="submit" id="save-account">Criar conta</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="archive-dialog" class="dialog" aria-labelledby="archive-dialog-title" closedby="any">
+    <div class="dialog-heading">
+      <div><h2 id="archive-dialog-title">Contas arquivadas</h2><p>Restaure uma conta para voltar a usá-la no painel.</p></div>
+      <button type="button" class="button button-icon" data-action="close" aria-label="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
+    </div>
+    <div class="dialog-body archive-list" id="archive-list"></div>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-dialog-title" closedby="any">
+    <div class="dialog-heading">
+      <div><h2 id="confirm-dialog-title">Arquivar conta?</h2><p>Você poderá restaurar a conta com seu perfil e suas extensões.</p></div>
+    </div>
+    <div class="dialog-footer">
+      <button class="button button-secondary" data-action="close" type="button" autofocus>Cancelar</button>
+      <button class="button button-primary" data-action="archive" type="button">Arquivar</button>
+    </div>
+  </dialog>
+
+  <dialog id="extension-accounts-dialog" class="dialog extension-accounts-dialog" aria-labelledby="extension-accounts-heading" closedby="any">
+    <div class="dialog-heading">
+      <div><h2 id="extension-accounts-heading">Gerenciar extensão</h2><p id="managed-extension-name"></p></div>
+      <button type="button" class="button button-icon" data-action="close" aria-label="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
+    </div>
+    <div class="dialog-body">
+      <div class="inline-error" role="alert" hidden></div>
+      <div id="extension-profile-list" class="extension-profile-list"></div>
+    </div>
+  </dialog>
+
+  <dialog id="remove-extension-dialog" class="dialog" aria-labelledby="remove-extension-title" closedby="any">
+    <div class="dialog-heading"><div><h2 id="remove-extension-title">Remover extensão?</h2><p id="remove-extension-name"></p></div></div>
+    <div class="dialog-body" id="extension-remove-error" hidden><div class="inline-error" role="alert"></div></div>
+    <div class="dialog-footer">
+      <button class="button button-secondary" data-action="close" type="button" autofocus>Cancelar</button>
+      <button class="button button-primary" data-action="removeExtension" type="button">Remover desta conta</button>
+    </div>
+  </dialog>
+
+  <dialog id="confirm-action-dialog" class="dialog" aria-labelledby="confirm-action-title" aria-describedby="confirm-action-description" closedby="any">
+    <div class="dialog-heading"><div><h2 id="confirm-action-title"></h2><p id="confirm-action-description"></p></div></div>
+    <div class="dialog-body" id="confirm-action-error" hidden><div class="inline-error" role="alert"></div></div>
+    <div class="dialog-footer">
+      <button class="button button-secondary" data-action="close" type="button" autofocus>Cancelar</button>
+      <button class="button button-primary" data-action="confirmAction" type="button" id="perform-confirmed"></button>
+    </div>
+  </dialog>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>
