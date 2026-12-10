@@ -20,6 +20,7 @@ let extensionOverview = [];
 let managedExtensionId = "";
 let editingAccount = null;
 let editingGroupId = "";
+let movingGroup = false;
 let groupsById = new Map();
 const groupTabs = new Map();
 const layoutKey = "idledeck.layout";
@@ -27,6 +28,7 @@ const layout = readLayout();
 let selectedGame = layout.activeTab;
 let selectedGroup = layout.activeGroup;
 let renderedGroup = null;
+let groupMenuAnchor = null;
 const hiddenPlacement = { games: [], behind: [] };
 const hiddenPlacementKey = JSON.stringify(hiddenPlacement);
 let sentPlacement = "";
@@ -78,6 +80,10 @@ bridge?.addEventListener("message", ({ data }) => {
   }
   if (data.event === "confirmExit") {
     void askConfirmation(t("Fechar o GhostDeck?"), t("As abas abertas serão encerradas. Suas contas e configurações ficam salvas."), t("Fechar app"), "exit").catch((error) => toast(t(error.message)));
+    return;
+  }
+  if (data.event === "gameFocused") {
+    closeGroupMenu();
     return;
   }
   if (data.event === "activated") {
@@ -261,8 +267,8 @@ function accountGroup(group) {
   const title = button("focusGroup", "", "quiet");
   title.classList.add("group-title");
   title.dataset.groupId = group.id;
-  title.append(mark, element("span", "account-group-name", group.name));
-  header.append(title, element("span", "account-group-count"));
+  title.append(mark, element("span", "account-group-name", group.name), element("span", "account-group-count"));
+  header.append(title);
   if (group.id) {
     const options = button("editGroup", t("Opções do grupo {0}", group.name), "icon", "more", group.id);
     options.classList.add("library-options");
@@ -293,12 +299,14 @@ function selectAccountIn(container, selector, activeClass, id) {
 }
 
 function markGroupSelection() {
-  const library = $("#account-list");
-  const previous = library.querySelector('.group-title[aria-current="true"]');
-  const current = library.querySelector(`.group-title[data-group-id="${CSS.escape(selectedGroup ?? "")}"]`);
-  if (current === previous) return;
-  previous?.removeAttribute("aria-current");
-  current?.setAttribute("aria-current", "true");
+  const groupId = CSS.escape(selectedGroup ?? "");
+  for (const container of [$("#account-list"), $("#group-shortcuts")]) {
+    const previous = container.querySelector('[data-group-id][aria-current="true"]');
+    const current = container.querySelector(`[data-action=focusGroup][data-group-id="${groupId}"], .group-shortcut[data-group-id="${groupId}"]`);
+    if (current === previous) continue;
+    previous?.removeAttribute("aria-current");
+    current?.setAttribute("aria-current", "true");
+  }
 }
 
 function accountGroupId(account) {
@@ -340,6 +348,20 @@ function renderAccounts(accounts, focused) {
       edit.title = t("Opções da conta {0}", account.name);
       edit.setAttribute("aria-label", edit.title);
     });
+  });
+  reconcile($("#group-shortcuts"), groups.values(), (group) => {
+    const control = button("openGroupMenu", "", "icon", group.id ? undefined : "folder");
+    control.classList.add("group-shortcut");
+    control.dataset.groupId = group.id;
+    control.setAttribute("popovertarget", "group-menu");
+    control.setAttribute("aria-controls", "group-menu");
+    control.setAttribute("aria-expanded", "false");
+    if (group.id) control.append(element("span", "group-shortcut-label"));
+    return control;
+  }, (control, group) => {
+    control.title = group.name;
+    control.setAttribute("aria-label", group.name);
+    if (group.id) setText(control.firstElementChild, initials(group.name));
   });
   const archived = snapshot.accounts.filter((account) => account.archived).length;
   $("#archive-button").hidden = archived === 0;
@@ -484,10 +506,6 @@ function updateGameStatus(updateAccounts = true) {
       t(recovered === 1 ? "{0} recuperação" : "{0} recuperações", recovered)].join(" · "));
     scheduleCharts();
   }
-  const current = gameStatus.get(selectedGame);
-  const connection = $("#desk-status");
-  connection.hidden = current?.state !== "recovering";
-  if (!connection.hidden) setText(connection, connectionText(current));
   let placementChanged = false;
   for (const tile of $("#game-stage").querySelectorAll("[data-game-id]")) {
     const id = tile.dataset.gameId;
@@ -545,6 +563,8 @@ function renderLayout(updateAccounts = true) {
   desk.classList.toggle("has-details", details);
   desk.classList.toggle("has-toolbar", showToolbar);
   $("#library").inert = !library;
+  $("#group-rail").hidden = library;
+  if (library) closeGroupMenu();
   $("#details").inert = !details;
   $("#desk-actions").inert = !showToolbar;
   $(".top-tools [data-action=toggleLibrary]").setAttribute("aria-pressed", library);
@@ -816,15 +836,18 @@ function renderWorkspace({ selectionOnly = false } = {}) {
   void refreshShortcuts();
 }
 
+function physicalBounds(node) {
+  const bounds = node.getBoundingClientRect();
+  const scale = window.devicePixelRatio;
+  const x = Math.round(bounds.left * scale);
+  const y = Math.round(bounds.top * scale);
+  return { x, y, width: Math.round(bounds.right * scale) - x, height: Math.round(bounds.bottom * scale) - y };
+}
+
 function gamePlacement() {
   if (hidingGames || document.querySelector("dialog[open]")) return [];
-  const scale = window.devicePixelRatio;
-  return [...document.querySelectorAll("[data-game-id]:not([data-covered])")].map((node) => {
-    const bounds = node.getBoundingClientRect();
-    const x = Math.round(bounds.left * scale);
-    const y = Math.round(bounds.top * scale);
-    return { id: node.dataset.gameId, x, y, width: Math.round(bounds.right * scale) - x, height: Math.round(bounds.bottom * scale) - y };
-  });
+  return [...document.querySelectorAll("[data-game-id]:not([data-covered])")]
+    .map((node) => ({ id: node.dataset.gameId, ...physicalBounds(node) }));
 }
 
 function applyPlacement() {
@@ -833,7 +856,8 @@ function applyPlacement() {
   const foreground = new Set(games.map((game) => game.id));
   const behind = hidingGames || document.querySelector("dialog[open]") ? []
     : backgroundReady.filter((id) => !foreground.has(id));
-  const placement = { games, behind };
+  const menu = $("#group-menu");
+  const placement = { games, behind, overlay: menu.matches(":popover-open") ? physicalBounds(menu) : undefined };
   const key = JSON.stringify(placement);
   if (key === sentPlacement) return;
   sentPlacement = key;
@@ -861,6 +885,7 @@ function schedulePlacement() {
 
 async function showDialog(dialog) {
   if (dialog.open) return;
+  closeGroupMenu();
   try {
     if (gamePlacement().length > 0 || (sentPlacement && sentPlacement !== hiddenPlacementKey)) {
       hidingGames = true;
@@ -944,6 +969,58 @@ function startGame(id, automatic = false) {
   return pending;
 }
 
+function closeGroupMenu() {
+  const menu = $("#group-menu");
+  if (menu.matches(":popover-open")) menu.hidePopover();
+  groupMenuAnchor?.setAttribute("aria-expanded", "false");
+  groupMenuAnchor = null;
+}
+
+function positionGroupMenu() {
+  if (!groupMenuAnchor) return;
+  const anchor = groupMenuAnchor.getBoundingClientRect();
+  const shortcuts = $("#group-shortcuts").getBoundingClientRect();
+  if (anchor.bottom <= shortcuts.top || anchor.top >= shortcuts.bottom) {
+    closeGroupMenu();
+    return;
+  }
+  const menu = $("#group-menu");
+  menu.style.left = `${$("#group-rail").getBoundingClientRect().right + 8}px`;
+  menu.style.top = `${Math.max(8, Math.min(anchor.top, window.innerHeight - menu.offsetHeight - 36))}px`;
+  schedulePlacement();
+}
+
+function openGroupMenu(anchor) {
+  const sameGroup = groupMenuAnchor === anchor && $("#group-menu").matches(":popover-open");
+  closeGroupMenu();
+  if (sameGroup) return;
+
+  const id = anchor.dataset.groupId;
+  const accounts = layout.tabOrder.map((accountId) => accountsById.get(accountId))
+    .filter((account) => account && accountGroupId(account) === id);
+  $("#group-menu-title").textContent = anchor.title;
+  $("#group-menu-empty").hidden = accounts.length !== 0;
+  const pages = accounts.map((account) => {
+    const control = button("playGroupPage", "", "quiet", undefined, account.id);
+    control.classList.add("group-page", `tone-${account.color}`);
+    if (account.id === selectedGame) control.setAttribute("aria-current", "page");
+    const mark = element("span", "account-mark", initials(account.name));
+    mark.setAttribute("aria-hidden", "true");
+    const label = element("span", "group-page-label");
+    label.append(element("span", "group-page-name", account.name), element("span", "group-page-host", localHost(account.url)));
+    control.replaceChildren(mark, label);
+    return control;
+  });
+  $("#group-menu-pages").replaceChildren(...pages);
+
+  const menu = $("#group-menu");
+  groupMenuAnchor = anchor;
+  anchor.setAttribute("aria-expanded", "true");
+  menu.showPopover({ source: anchor });
+  positionGroupMenu();
+  (menu.querySelector('[aria-current="page"]') ?? pages[0] ?? menu.querySelector("[data-action=closeGroupMenu]")).focus();
+}
+
 function selectGroup(id) {
   if (id === selectedGroup) return;
   selectedGroup = id;
@@ -960,6 +1037,15 @@ async function playAccount(id) {
   await startGame(id);
 }
 
+function renderGroupOrder() {
+  const index = snapshot.groups.findIndex((group) => group.id === editingGroupId);
+  $("#group-order").hidden = index < 0;
+  if (index < 0) return;
+  setText($("#group-position"), t("{0} de {1}", index + 1, snapshot.groups.length));
+  $('#group-order [data-direction="up"]').disabled = movingGroup || index === 0;
+  $('#group-order [data-direction="down"]').disabled = movingGroup || index === snapshot.groups.length - 1;
+}
+
 function showGroupDialog(group) {
   editingGroupId = group?.id ?? "";
   $("#group-form").reset();
@@ -968,6 +1054,7 @@ function showGroupDialog(group) {
   $("#group-name").value = group?.name ?? "";
   $("#delete-group").hidden = !group;
   $("#group-error").hidden = true;
+  renderGroupOrder();
   return showDialog($("#group-dialog"));
 }
 
@@ -1225,9 +1312,16 @@ function togglePanel(panel) {
   renderLayout();
 }
 
-const layoutActions = new Set(["toggleLibrary", "toggleDetails", "toggleToolbar"]);
+const layoutActions = new Set(["toggleLibrary", "toggleDetails", "toggleToolbar", "openGroupMenu", "closeGroupMenu"]);
 const actions = {
-  toggleLibrary: () => togglePanel("library"),
+  toggleLibrary: (control) => {
+    const inLibrary = control.closest(".library-slot");
+    togglePanel("library");
+    if (inLibrary) {
+      const visibleRail = layout.library ? "#library" : "#group-rail";
+      $(`${visibleRail} [data-action=toggleLibrary]`).focus();
+    }
+  },
   toggleDetails: () => togglePanel("details"),
   toggleToolbar: () => togglePanel("toolbar"),
   extensions: (control) => showExtensions(control.dataset.id),
@@ -1249,7 +1343,32 @@ const actions = {
   add: (control) => showAccountDialog(null, control.dataset.groupId),
   addGroup: () => showGroupDialog(),
   editGroup: (control) => showGroupDialog(groupsById.get(control.dataset.id)),
+  moveGroup: async (control) => {
+    if (movingGroup || !editingGroupId) return;
+    const id = editingGroupId;
+    $("#group-error").hidden = true;
+    movingGroup = true;
+    renderGroupOrder();
+    try {
+      applySnapshot(await invoke("moveGroup", { id, direction: control.dataset.direction }));
+    } finally {
+      movingGroup = false;
+      renderGroupOrder();
+      if ($("#group-dialog").open && editingGroupId === id) {
+        const focus = control.disabled ? $("#group-order button:not(:disabled)") : control;
+        focus?.focus({ preventScroll: true });
+      }
+    }
+  },
   focusGroup: (control) => selectGroup(control.dataset.groupId),
+  openGroupMenu,
+  closeGroupMenu,
+  playGroupPage: (control) => {
+    const anchor = groupMenuAnchor;
+    closeGroupMenu();
+    anchor?.focus({ preventScroll: true });
+    return playAccount(control.dataset.id);
+  },
   deleteGroup: () => {
     const group = groupsById.get(editingGroupId);
     if (!group) return;
@@ -1355,11 +1474,12 @@ document.addEventListener("click", async (event) => {
   if (name === "focusGame" && event.detail > 0 && performance.now() < ignoreTabClickUntil) return;
   const action = actions[name];
   if (!action) return;
-  const waitForAction = name !== "focusGame" && name !== "play" && !layoutActions.has(name);
+  if (name === "openGroupMenu") event.preventDefault();
+  const waitForAction = !["focusGame", "play", "moveGroup"].includes(name) && !layoutActions.has(name);
   if (waitForAction) control.disabled = true;
   try { await action(control); }
   catch (error) {
-    const dialog = control.closest("#extensions-dialog, #extension-accounts-dialog, #remove-extension-dialog");
+    const dialog = control.closest("#extensions-dialog, #extension-accounts-dialog, #remove-extension-dialog, #group-dialog");
     const message = dialog?.querySelector(".inline-error");
     if (message) {
       setText(message, t(error.message));
@@ -1492,7 +1612,13 @@ const resizeObserver = new ResizeObserver(() => {
   applyPlacement();
 });
 resizeObserver.observe($("#game-stage"));
+$("#group-menu").addEventListener("toggle", () => {
+  if (!$("#group-menu").matches(":popover-open")) closeGroupMenu();
+  schedulePlacement();
+});
+$("#group-shortcuts").addEventListener("scroll", positionGroupMenu, { passive: true });
 window.addEventListener("resize", () => {
+  positionGroupMenu();
   schedulePlacement();
   scheduleCharts();
 });
@@ -1518,6 +1644,9 @@ async function initialize() {
     const [data] = await Promise.all([invoke("state"), loadTranslations()]);
     applyLanguage(data.language);
     applyTheme(data.theme);
+    const version = $("#app-version");
+    setText(version, data.appVersion ?? "");
+    version.hidden = !data.appVersion;
     gameFpsLimit = data.gameFpsLimit ?? 60;
     $("#game-fps-limit").value = String(gameFpsLimit);
     closeAction = data.closeAction ?? "confirm";

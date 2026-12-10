@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>GhostDeck</AssemblyName>
     <Product>GhostDeck</Product>
-    <VersionPrefix>1.0.3</VersionPrefix>
+    <VersionPrefix>1.0.4</VersionPrefix>
     <Description>Gerenciador de contas para jogos idle</Description>
     <ApplicationIcon>ghostdeck.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>

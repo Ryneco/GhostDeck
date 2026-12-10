@@ -54,6 +54,7 @@ internal sealed partial class GameWorkspace
         public AccountActivity Activity { get; set; } = activity;
         public ResourceUsage? Usage { get; set; }
         public Form? Window { get; set; }
+        public Rectangle PopupCutout { get; set; }
         public DateTimeOffset LastShown { get; set; } = DateTimeOffset.Now;
         public bool LowMemory { get; set; }
     }

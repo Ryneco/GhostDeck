@@ -6,7 +6,8 @@ using Microsoft.Web.WebView2.WinForms;
 namespace IdleDeck;
 
 internal sealed record GamePlacement(Guid Id, int X, int Y, int Width, int Height);
-internal sealed record GameLayout(GamePlacement[] Games, Guid[] Behind);
+internal sealed record GameOverlay(int X, int Y, int Width, int Height);
+internal sealed record GameLayout(GamePlacement[] Games, Guid[] Behind, GameOverlay? Overlay = null);
 
 internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Guid, CoreWebView2Profile, Task> prepareProfile) : IDisposable
 {
@@ -19,9 +20,11 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
     private readonly Dictionary<(Guid Account, string Address), Form> extensionWindows = [];
     private Task<CoreWebView2Environment>? environment;
     private Rectangle? backgroundBounds;
+    private Rectangle popupBounds;
     private bool disposed;
 
     public event Action? StatusChanged;
+    public event Action? GameFocused;
 
     public static string GameUrl(string raw)
     {
@@ -213,11 +216,14 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
 
     public void Place(GameLayout layout)
     {
+        var limit = owner.ClientRectangle;
+        popupBounds = layout.Overlay is { } overlay
+            ? Rectangle.Intersect(limit, new(overlay.X, overlay.Y, overlay.Width, overlay.Height))
+            : Rectangle.Empty;
         placements.Clear();
         foreach (var game in layout.Games)
         {
             if (game.Width < 1 || game.Height < 1 || game.X < 0 || game.Y < 0) continue;
-            var limit = owner.ClientRectangle;
             if (game.X >= limit.Width || game.Y >= limit.Height) continue;
             placements[game.Id] = new(game.X, game.Y, Math.Min(game.Width, limit.Width - game.X), Math.Min(game.Height, limit.Height - game.Y));
         }
@@ -256,6 +262,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         UpdateFramePresentation(session);
         if (session.Window is not null)
         {
+            SetPopupCutout(session, Rectangle.Empty);
             KeepSessionReady(session);
             view.TabStop = true;
             if (!view.Visible) { view.Show(); view.BringToFront(); }
@@ -279,8 +286,27 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
             view.SendToBack();
         }
         view.TabStop = foreground;
+        var resized = view.Size != bounds.Size;
         if (view.Bounds != bounds) view.Bounds = bounds;
+        var intersection = foreground ? Rectangle.Intersect(bounds, popupBounds) : Rectangle.Empty;
+        if (intersection.Width > 0 && intersection.Height > 0)
+            intersection.Offset(-bounds.X, -bounds.Y);
+        else intersection = Rectangle.Empty;
+        SetPopupCutout(session, intersection, resized);
         if (!view.Visible) view.Show();
+    }
+
+    private static void SetPopupCutout(Session session, Rectangle cutout, bool resized = false)
+    {
+        if (session.PopupCutout == cutout && (cutout.IsEmpty || !resized)) return;
+        session.PopupCutout = cutout;
+
+        // Leave the game's viewport and renderer intact while the dashboard menu covers part of it.
+        var previous = session.View.Region;
+        var region = cutout.IsEmpty ? null : new Region(session.View.ClientRectangle);
+        region?.Exclude(cutout);
+        session.View.Region = region;
+        previous?.Dispose();
     }
 
     public async Task Close(Guid id)
@@ -343,6 +369,10 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
     {
         var gameView = new WebView2 { Visible = false, DefaultBackgroundColor = owner.BackColor, Size = new(640, 480) };
         owner.Controls.Add(gameView);
+        gameView.Enter += (_, _) =>
+        {
+            if (!popupBounds.IsEmpty) GameFocused?.Invoke();
+        };
         try
         {
             await Initialize(gameView, id);

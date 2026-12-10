@@ -11,6 +11,8 @@ internal sealed class DeckWindow : Form
 {
     private const string Home = "https://idledeck.local/index.html";
     private const string ContentPolicy = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    private static readonly string? AppVersion = typeof(DeckWindow).Assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version
+        ?? typeof(DeckWindow).Assembly.GetName().Version?.ToString();
     private static readonly Dictionary<string, string> Assets = new(StringComparer.Ordinal)
     {
         ["/index.html"] = "text/html; charset=utf-8",
@@ -68,6 +70,7 @@ internal sealed class DeckWindow : Form
         };
         Activated += (_, _) => view.CoreWebView2?.PostWebMessageAsJson("{\"event\":\"activated\"}");
         workspace.StatusChanged += PublishStatus;
+        workspace.GameFocused += () => Reply(new { @event = "gameFocused" });
         statusTimer.Tick += SampleStatus;
     }
 
@@ -326,6 +329,16 @@ internal sealed class DeckWindow : Form
                 }
                 break;
             case "saveGroup": return SaveGroup(payload);
+            case "moveGroup":
+                CheckGroupDeletion();
+                var offset = ReadString(payload, "direction") switch
+                {
+                    "up" => -1,
+                    "down" => 1,
+                    _ => throw new ArgumentException("Escolha para onde mover o grupo.")
+                };
+                store.MoveGroup(Id(payload), offset);
+                return Snapshot();
             case "deleteGroup": return await DeleteGroup(Id(payload));
             case "saveAccount": return SaveAccount(payload);
             case "archiveAccount": return await SetArchived(Id(payload), true);
@@ -377,7 +390,17 @@ internal sealed class DeckWindow : Form
         return null;
     }
 
-    private object Snapshot(Guid? createdId = null) => new { store.State.Accounts, groups = store.State.Groups ?? [], language = AppLanguage.Current, theme = WindowTheme.Current, gameFpsLimit = store.GameFpsLimit, closeAction = store.CloseAction, createdId };
+    private object Snapshot(Guid? createdId = null) => new
+    {
+        store.State.Accounts,
+        groups = store.State.Groups ?? [],
+        language = AppLanguage.Current,
+        theme = WindowTheme.Current,
+        gameFpsLimit = store.GameFpsLimit,
+        closeAction = store.CloseAction,
+        appVersion = AppVersion,
+        createdId
+    };
 
     private object SaveGroup(JsonElement payload)
     {

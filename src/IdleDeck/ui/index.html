@@ -19,7 +19,7 @@
             <h2 id="library-heading">Biblioteca</h2>
             <span id="account-count" class="count" aria-label="Total de contas">0</span>
           </div>
-          <button class="button button-icon" type="button" data-action="toggleLibrary" aria-label="Ocultar biblioteca" title="Ocultar biblioteca"><span class="icon i-close" aria-hidden="true"></span></button>
+          <button class="button button-icon" type="button" data-action="toggleLibrary" aria-controls="group-rail" aria-label="Recolher biblioteca" title="Recolher biblioteca"><span class="icon i-collapse-library" aria-hidden="true"></span></button>
         </header>
         <button type="button" class="button button-secondary library-add" data-action="addGroup"><span class="icon i-plus" aria-hidden="true"></span>Novo grupo</button>
         <p id="library-empty" class="rail-note" hidden>Crie um grupo para organizar suas contas.</p>
@@ -31,6 +31,16 @@
           <button class="button button-quiet language-button" type="button" data-action="language" aria-haspopup="dialog" aria-controls="language-dialog"><span class="icon i-globe" aria-hidden="true"></span><span class="rail-link-label">Idioma</span><span id="language-code" aria-hidden="true">PT</span></button>
         </div>
       </aside>
+      <nav class="rail group-rail" id="group-rail" aria-label="Atalhos de grupos" hidden>
+        <button class="button button-icon group-rail-toggle" type="button" data-action="toggleLibrary" aria-controls="library" aria-label="Expandir biblioteca" title="Expandir biblioteca"><span class="icon i-library" aria-hidden="true"></span></button>
+        <div id="group-shortcuts" class="group-shortcuts"></div>
+        <button class="button button-icon group-rail-add" type="button" data-action="addGroup" aria-label="Novo grupo" title="Novo grupo"><span class="icon i-plus" aria-hidden="true"></span></button>
+        <div class="group-rail-tools">
+          <button class="button button-icon" type="button" data-action="extensions" aria-label="Extensões" title="Extensões"><span class="icon i-puzzle" aria-hidden="true"></span></button>
+          <button class="button button-icon" type="button" data-action="settings" aria-haspopup="dialog" aria-controls="settings-dialog" aria-label="Configurações" title="Configurações"><span class="icon i-settings" aria-hidden="true"></span></button>
+          <button class="button button-icon" type="button" data-action="language" aria-haspopup="dialog" aria-controls="language-dialog" aria-label="Idioma" title="Idioma"><span class="icon i-globe" aria-hidden="true"></span></button>
+        </div>
+      </nav>
     </div>
 
     <main id="workspace-page" class="workspace" aria-label="Área de jogos">
@@ -44,7 +54,7 @@
           <button type="button" class="button button-icon" id="desk-add" data-action="add" aria-label="Nova conta" title="Nova conta"><span class="icon i-plus" aria-hidden="true"></span></button>
         </div>
         <div class="top-tools" role="group" aria-label="Painéis da área de trabalho">
-          <button class="button button-icon" type="button" data-action="toggleLibrary" aria-controls="library" aria-pressed="true" aria-label="Biblioteca" title="Mostrar ou ocultar a biblioteca"><span class="icon i-library" aria-hidden="true"></span></button>
+          <button class="button button-icon" type="button" data-action="toggleLibrary" aria-controls="library" aria-pressed="true" aria-label="Biblioteca" title="Recolher ou expandir a biblioteca"><span class="icon i-library" aria-hidden="true"></span></button>
           <button class="button button-icon" type="button" data-action="toggleToolbar" aria-controls="desk-actions" aria-pressed="true" aria-label="Barra de navegação" title="Mostrar ou ocultar a barra de navegação"><span class="icon i-toolbar" aria-hidden="true"></span></button>
           <button class="button button-icon" type="button" data-action="toggleDetails" aria-controls="details" aria-pressed="true" aria-label="Detalhes" title="Mostrar ou ocultar os detalhes"><span class="icon i-details" aria-hidden="true"></span></button>
         </div>
@@ -55,7 +65,6 @@
             <button type="button" class="button button-icon" data-action="gameReload" aria-label="Recarregar jogo" title="Recarregar jogo"><span class="icon i-refresh" aria-hidden="true"></span></button>
             <button type="button" class="button button-icon" data-action="gameHome" aria-label="Ir ao endereço inicial" title="Ir ao endereço inicial"><span class="icon i-home" aria-hidden="true"></span></button>
             <span id="desk-host" class="desk-host"></span>
-            <span id="desk-status" class="desk-status" hidden></span>
             <div class="zoom-controls" role="group" aria-label="Zoom da aba">
               <button type="button" class="button button-icon" data-action="zoomDown" aria-label="Diminuir zoom" title="Diminuir zoom"><span class="icon i-minus" aria-hidden="true"></span></button>
               <output id="zoom-value" aria-label="Zoom atual">100%</output>
@@ -120,7 +129,26 @@
     </div>
   </div>
 
-  <footer class="statusbar"><span id="session-count">0 contas abertas</span><div class="status-right"><span id="total-usage" title="RAM privada residente e CPU do GhostDeck e do navegador integrado, incluindo os jogos">RAM — · CPU —</span><button class="button button-quiet" type="button" data-action="data" title="Abrir pasta de dados"><span class="icon i-folder" aria-hidden="true"></span>Pasta de dados</button><button class="button button-quiet" type="button" data-action="exit" aria-label="Sair do GhostDeck"><span class="icon i-exit" aria-hidden="true"></span>Sair</button></div></footer>
+  <footer class="statusbar">
+    <div class="status-left">
+      <span id="app-version" title="Versão do GhostDeck" hidden></span>
+      <span id="session-count">0 contas abertas</span>
+    </div>
+    <div class="status-right">
+      <span id="total-usage" title="RAM privada residente e CPU do GhostDeck e do navegador integrado, incluindo os jogos">RAM — · CPU —</span>
+      <button class="button button-quiet" type="button" data-action="data" title="Abrir pasta de dados"><span class="icon i-folder" aria-hidden="true"></span>Pasta de dados</button>
+      <button class="button button-quiet" type="button" data-action="exit" aria-label="Sair do GhostDeck"><span class="icon i-exit" aria-hidden="true"></span>Sair</button>
+    </div>
+  </footer>
+
+  <section id="group-menu" class="group-menu" popover="auto" aria-labelledby="group-menu-title">
+    <header class="group-menu-heading">
+      <h2 id="group-menu-title"></h2>
+      <button class="button button-icon" type="button" data-action="closeGroupMenu" aria-label="Fechar" title="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
+    </header>
+    <div id="group-menu-pages" class="group-menu-pages"></div>
+    <p class="group-menu-empty" id="group-menu-empty" hidden>Nenhuma conta neste grupo.</p>
+  </section>
 
   <dialog id="settings-dialog" class="dialog settings-dialog" aria-labelledby="settings-heading" closedby="any">
     <header class="dialog-heading">
@@ -252,6 +280,14 @@
       </div>
       <div class="dialog-body">
         <label class="field"><span>Nome do grupo</span><input type="text" name="name" id="group-name" required maxlength="48" autocomplete="off" autofocus></label>
+        <fieldset class="group-order" id="group-order" hidden>
+          <legend>Posição do grupo</legend>
+          <div class="group-order-row">
+            <output id="group-position"></output>
+            <button type="button" class="button button-secondary" data-action="moveGroup" data-direction="up"><span class="icon i-up" aria-hidden="true"></span>Mover para cima</button>
+            <button type="button" class="button button-secondary" data-action="moveGroup" data-direction="down"><span class="icon i-down" aria-hidden="true"></span>Mover para baixo</button>
+          </div>
+        </fieldset>
         <div id="group-error" class="inline-error" role="alert" hidden></div>
       </div>
       <div class="dialog-footer">

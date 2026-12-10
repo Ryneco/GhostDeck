@@ -66,6 +66,19 @@ internal sealed class DeckStore
         Write(State with { Groups = groups.ToArray() });
     }
 
+    public void MoveGroup(Guid id, int offset)
+    {
+        var groups = State.Groups ?? [];
+        var index = Array.FindIndex(groups, group => group.Id == id);
+        if (index < 0) throw new ArgumentException("Grupo não encontrado.");
+        var destination = index + offset;
+        if (destination < 0 || destination >= groups.Length) return;
+
+        var ordered = groups.ToArray();
+        (ordered[index], ordered[destination]) = (ordered[destination], ordered[index]);
+        Write(State with { Groups = ordered });
+    }
+
     public void DeleteGroup(Guid id) => Write(State with
     {
         Groups = [.. (State.Groups ?? []).Where(group => group.Id != id)]
