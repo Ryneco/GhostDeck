@@ -29,10 +29,11 @@ internal sealed partial class GameWorkspace
     private long lastRendererSample;
     private DateTimeOffset nextSave = DateTimeOffset.UtcNow.AddSeconds(30);
 
-    private sealed class Session(Guid id, WebView2 view, AccountActivity activity)
+    private sealed class Session(Guid id, WebView2 view, AccountActivity activity, GameFrameLimiter frameLimiter)
     {
         public Guid Id { get; } = id;
         public WebView2 View { get; } = view;
+        public GameFrameLimiter FrameLimiter { get; } = frameLimiter;
         public string? StartupUrl { get; set; }
         public Uri? LastAddress { get; set; }
         public ulong NavigationId { get; set; }

@@ -11,7 +11,7 @@ internal sealed record InstalledExtension(Guid AccountId, ExtensionPackage Packa
 
 internal sealed record AccountActivity(Guid AccountId, DateOnly Day, double Seconds = 0, int Interruptions = 0, int Recoveries = 0);
 
-internal sealed record DeckState(Account[] Accounts, InstalledExtension[]? Extensions = null, AccountActivity[]? Activity = null, AccountGroup[]? Groups = null, string? Language = null)
+internal sealed record DeckState(Account[] Accounts, InstalledExtension[]? Extensions = null, AccountActivity[]? Activity = null, AccountGroup[]? Groups = null, string? Language = null, string? Theme = null, int? GameFpsLimit = null, string? CloseAction = null)
 {
     public static DeckState Empty { get; } = new([], []);
 }
@@ -34,11 +34,19 @@ internal sealed class DeckStore
 
     public string DataPath { get; }
     public DeckState State { get; private set; }
+    public int GameFpsLimit => GameFrameLimiter.Normalize(State.GameFpsLimit);
+    public string CloseAction => State.CloseAction is "tray" or "exit" ? State.CloseAction : "confirm";
 
     public Account ActiveAccount(Guid id) => State.Accounts.FirstOrDefault(account => account.Id == id && !account.Archived)
         ?? throw new InvalidOperationException("Essa conta não está ativa no painel.");
 
     public void SaveLanguage(string language) => Write(State with { Language = language });
+
+    public void SaveTheme(string theme) => Write(State with { Theme = theme });
+
+    public void SaveGameFpsLimit(int fps) => Write(State with { GameFpsLimit = fps });
+
+    public void SaveCloseAction(string action) => Write(State with { CloseAction = action });
 
     public void SaveAccount(Account account)
     {

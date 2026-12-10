@@ -58,6 +58,9 @@ const failedGames = new Map();
 let ready = false;
 let windowsStartup;
 let startupPending = false;
+let savingTheme = false;
+let gameFpsLimit = 60;
+let closeAction = "confirm";
 
 bridge?.addEventListener("message", ({ data }) => {
   if (data.event === "gameStatus") {
@@ -387,7 +390,7 @@ function drawHistory(canvas, values, maximum) {
   const height = canvas.clientHeight;
   if (!width || !height) return;
   const dpi = window.devicePixelRatio;
-  const key = `${width}:${height}:${dpi}:${values.join(",")}`;
+  const key = `${width}:${height}:${dpi}:${document.documentElement.dataset.theme}:${values.join(",")}`;
   if (paintedCharts.get(canvas) === key) return;
   paintedCharts.set(canvas, key);
   const pixelWidth = Math.round(width * dpi);
@@ -397,7 +400,8 @@ function drawHistory(canvas, values, maximum) {
   const context = canvas.getContext("2d");
   context.setTransform(dpi, 0, 0, dpi, 0, 0);
   context.clearRect(0, 0, width, height);
-  context.strokeStyle = "#3a3e45";
+  const palette = getComputedStyle(canvas);
+  context.strokeStyle = palette.getPropertyValue("--chart-axis").trim();
   context.beginPath();
   context.moveTo(0, height - 1);
   context.lineTo(width, height - 1);
@@ -405,7 +409,7 @@ function drawHistory(canvas, values, maximum) {
   if (values.length < 2) return;
   const scale = Math.max(maximum, ...values);
   context.beginPath();
-  context.strokeStyle = "#c1c8d4";
+  context.strokeStyle = palette.getPropertyValue("--chart-line").trim();
   values.forEach((point, index) => {
     const x = index * (width - 1) / (values.length - 1);
     const y = height - 2 - point / scale * (height - 4);
@@ -1198,7 +1202,7 @@ async function refreshWindowsStartup(method = "windowsStartup", payload) {
   startupPending = true;
   const toggle = $("#startup-toggle");
   const message = $("#startup-message");
-  const failure = $("#startup-error");
+  const failure = $("#windows-startup-error");
   toggle.disabled = true;
   failure.hidden = true;
   try {
@@ -1366,6 +1370,65 @@ document.addEventListener("click", async (event) => {
   finally { if (waitForAction) control.disabled = false; }
 });
 
+function applyTheme(theme) {
+  const value = theme === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = value;
+  $('#theme-options input[value="' + value + '"]').checked = true;
+  scheduleCharts();
+}
+
+$("#theme-options").addEventListener("change", async (event) => {
+  if (savingTheme) return;
+  savingTheme = true;
+  const previous = document.documentElement.dataset.theme;
+  const failure = $("#theme-error");
+  failure.hidden = true;
+  try {
+    const data = await invoke("setTheme", { theme: event.target.value });
+    applyTheme(data.theme);
+  } catch (error) {
+    applyTheme(previous);
+    setText(failure, t(error.message));
+    failure.hidden = false;
+  } finally {
+    savingTheme = false;
+  }
+});
+
+$("#game-fps-limit").addEventListener("change", async (event) => {
+  const control = event.currentTarget;
+  const failure = $("#game-fps-error");
+  failure.hidden = true;
+  control.disabled = true;
+  try {
+    const result = await invoke("setGameFpsLimit", { fps: Number(control.value) });
+    gameFpsLimit = result.gameFpsLimit;
+  } catch (error) {
+    setText(failure, t(error.message));
+    failure.hidden = false;
+  } finally {
+    control.value = String(gameFpsLimit);
+    control.disabled = false;
+  }
+});
+
+$("#close-action").addEventListener("change", async (event) => {
+  const control = event.currentTarget;
+  const failure = $("#close-action-error");
+  failure.hidden = true;
+  control.disabled = true;
+  try {
+    const result = await invoke("setCloseAction", { closeAction: control.value });
+    closeAction = result.closeAction;
+  } catch (error) {
+    setText(failure, t(error.message));
+    failure.hidden = false;
+  } finally {
+    control.value = closeAction;
+    control.disabled = false;
+  }
+});
+
 $("#startup-toggle").addEventListener("change", (event) => {
   void refreshWindowsStartup("setWindowsStartup", { enabled: event.currentTarget.checked });
 });
@@ -1454,6 +1517,11 @@ async function initialize() {
   try {
     const [data] = await Promise.all([invoke("state"), loadTranslations()]);
     applyLanguage(data.language);
+    applyTheme(data.theme);
+    gameFpsLimit = data.gameFpsLimit ?? 60;
+    $("#game-fps-limit").value = String(gameFpsLimit);
+    closeAction = data.closeAction ?? "confirm";
+    $("#close-action").value = closeAction;
     ready = true;
     if (!selectedGame) {
       const recent = data.accounts.filter((account) => !account.archived && account.lastOpened)

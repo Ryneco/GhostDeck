@@ -134,6 +134,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         {
             session.View.CoreWebView2.Resume();
             session.Paused = false;
+            session.FrameLimiter.Refresh();
             session.LastAccounted = DateTimeOffset.Now;
             PlaceSession(session.Id, session);
             StatusChanged?.Invoke();
@@ -151,12 +152,13 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
             Text = $"GhostDeck · {account.Name}", ClientSize = new(950, 670), MinimumSize = new(360, 290),
             ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent, Icon = owner.Icon, BackColor = owner.BackColor
         };
-        var hint = new Label { Text = AppLanguage.Text("Conta pausada"), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Color.White };
+        var hint = new Label { Text = AppLanguage.Text("Conta pausada"), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = WindowTheme.Foreground };
         window.Controls.Add(hint);
         session.View.Hide();
         session.View.Parent = window;
         session.View.Dock = DockStyle.Fill;
         session.Window = window;
+        window.Resize += (_, _) => UpdateFramePresentation(session);
         window.FormClosing += (_, args) =>
         {
             if (args.CloseReason == CloseReason.FormOwnerClosing) return;
@@ -179,6 +181,34 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         foreach (var session in sessions.Values)
             if (session.IsCompletedSuccessfully && session.Result.Window?.Controls.OfType<Label>().FirstOrDefault() is { } hint)
                 hint.Text = AppLanguage.Text("Conta pausada");
+    }
+
+    public void RefreshGameFrameRate()
+    {
+        foreach (var session in OpenSessions())
+            if (!session.Paused && !session.Pausing) session.FrameLimiter.Refresh();
+    }
+
+    public void RefreshTheme()
+    {
+        foreach (var session in OpenSessions())
+        {
+            session.View.DefaultBackgroundColor = owner.BackColor;
+            if (session.Window is not { IsDisposed: false } window) continue;
+            window.BackColor = owner.BackColor;
+            WindowTheme.Apply(window.Handle);
+            if (window.Controls.OfType<Label>().FirstOrDefault() is { } hint)
+                hint.ForeColor = WindowTheme.Foreground;
+        }
+
+        foreach (var dialog in dialogs.Keys)
+        {
+            if (dialog.IsDisposed) continue;
+            dialog.BackColor = owner.BackColor;
+            WindowTheme.Apply(dialog.Handle);
+            if (dialog.Controls.OfType<WebView2>().FirstOrDefault() is { } view)
+                view.DefaultBackgroundColor = owner.BackColor;
+        }
     }
 
     public void Place(GameLayout layout)
@@ -206,10 +236,24 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         finally { owner.ResumeLayout(); }
     }
 
+    public void RefreshFramePresentation()
+    {
+        foreach (var session in OpenSessions()) UpdateFramePresentation(session);
+    }
+
+    private void UpdateFramePresentation(Session session)
+    {
+        var visible = session.Window is { } window
+            ? window.Visible && window.WindowState != FormWindowState.Minimized
+            : owner.Visible && owner.WindowState != FormWindowState.Minimized && placements.ContainsKey(session.Id);
+        session.FrameLimiter.SetForeground(visible);
+    }
+
     private void PlaceSession(Guid id, Session session)
     {
         var view = session.View;
         if (session.Closing || session.Pausing || session.Paused) { view.Hide(); return; }
+        UpdateFramePresentation(session);
         if (session.Window is not null)
         {
             KeepSessionReady(session);
@@ -297,13 +341,15 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
 
     private async Task<Session> CreateSession(Guid id)
     {
-        var gameView = new WebView2 { Visible = false, DefaultBackgroundColor = Color.FromArgb(17, 18, 20), Size = new(640, 480) };
+        var gameView = new WebView2 { Visible = false, DefaultBackgroundColor = owner.BackColor, Size = new(640, 480) };
         owner.Controls.Add(gameView);
         try
         {
             await Initialize(gameView, id);
             await prepareProfile(id, gameView.CoreWebView2.Profile);
-            var session = new Session(id, gameView, store.ActivityFor(id));
+            var frameLimiter = new GameFrameLimiter(gameView.CoreWebView2, () => store.GameFpsLimit);
+            await frameLimiter.InstallAsync();
+            var session = new Session(id, gameView, store.ActivityFor(id), frameLimiter);
             AttachHealth(session);
             return session;
         }
@@ -404,7 +450,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         {
             Text = title, ClientSize = size, MinimumSize = new(325, 300),
             StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false,
-            BackColor = Color.FromArgb(17, 18, 20), Icon = owner.Icon
+            BackColor = owner.BackColor, Icon = owner.Icon
         };
         var view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = dialog.BackColor };
         dialog.Controls.Add(view);

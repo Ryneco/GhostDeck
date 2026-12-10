@@ -246,5 +246,18 @@
   "Escolha se o GhostDeck deve iniciar com o Windows.": {"en-US":"Choose whether GhostDeck should start with Windows.","es-ES":"Elige si GhostDeck debe iniciarse con Windows."},
   "Reative o GhostDeck nos aplicativos de inicialização do Windows.": {"en-US":"Re-enable GhostDeck in Windows startup apps.","es-ES":"Vuelve a activar GhostDeck en las aplicaciones de inicio de Windows."},
   "A inicialização automática do GhostDeck é gerenciada pelo Windows.": {"en-US":"Windows manages whether GhostDeck starts automatically.","es-ES":"Windows administra el inicio automático de GhostDeck."},
-  "Mova o executável do GhostDeck para uma pasta com um caminho mais curto para ativar a inicialização automática.": {"en-US":"Move GhostDeck to a folder with a shorter path to enable automatic startup.","es-ES":"Mueve GhostDeck a una carpeta con una ruta más corta para activar el inicio automático."}
+  "Mova o executável do GhostDeck para uma pasta com um caminho mais curto para ativar a inicialização automática.": {"en-US":"Move GhostDeck to a folder with a shorter path to enable automatic startup.","es-ES":"Mueve GhostDeck a una carpeta con una ruta más corta para activar el inicio automático."},
+  "Tema": {"en-US":"Theme","es-ES":"Tema"},
+  "Claro": {"en-US":"Light","es-ES":"Claro"},
+  "Escuro": {"en-US":"Dark","es-ES":"Oscuro"},
+  "Escolha um tema disponível.": {"en-US":"Choose an available theme.","es-ES":"Elige un tema disponible."},
+  "Limite de FPS dos jogos": {"en-US":"Game FPS limit","es-ES":"Límite de FPS de los juegos"},
+  "Controla as animações compatíveis em todas as abas de jogo.": {"en-US":"Controls supported animations in every game tab.","es-ES":"Controla las animaciones compatibles en todas las pestañas de juego."},
+  "Escolha um limite de FPS disponível.": {"en-US":"Choose an available FPS limit.","es-ES":"Elige un límite de FPS disponible."},
+  "Ao fechar a janela": {"en-US":"When closing the window","es-ES":"Al cerrar la ventana"},
+  "Avisar antes de fechar": {"en-US":"Ask before closing","es-ES":"Preguntar antes de cerrar"},
+  "Enviar para a bandeja": {"en-US":"Send to the system tray","es-ES":"Enviar a la bandeja del sistema"},
+  "Fechar sem aviso": {"en-US":"Close without asking","es-ES":"Cerrar sin preguntar"},
+  "Escolha uma opção disponível para fechar a janela.": {"en-US":"Choose an available option for closing the window.","es-ES":"Elige una opción disponible para cerrar la ventana."},
+  "Abrir o GhostDeck": {"en-US":"Open GhostDeck","es-ES":"Abrir GhostDeck"}
 }

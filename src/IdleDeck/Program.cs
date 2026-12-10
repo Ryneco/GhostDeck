@@ -58,6 +58,7 @@ internal static class Program
             }
             var store = new DeckStore(dataPath);
             AppLanguage.Use(store.State.Language);
+            WindowTheme.Use(store.State.Theme);
             Application.Run(new DeckWindow(store, new WindowsStartup(packageFamily is not null)));
         }
         finally
@@ -90,14 +91,23 @@ internal static class Program
 
 internal static class WindowTheme
 {
+    public static string Current { get; private set; } = "dark";
+    public static bool IsLight => Current == "light";
+    public static Color Background => IsLight ? Color.FromArgb(238, 240, 245) : Color.FromArgb(17, 18, 20);
+    public static Color Foreground => IsLight ? Color.FromArgb(37, 41, 54) : Color.White;
+
+    public static bool Supports(string? theme) => theme is "light" or "dark";
+
+    public static void Use(string? theme) => Current = theme == "light" ? "light" : "dark";
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
     public static void Apply(nint window)
     {
-        int enabled = 1;
+        int enabled = IsLight ? 0 : 1;
         DwmSetWindowAttribute(window, 20, ref enabled, sizeof(int));
-        int caption = 0x141312;
+        int caption = IsLight ? 0xfdfbfa : 0x141312;
         DwmSetWindowAttribute(window, 35, ref caption, sizeof(int));
     }
 }

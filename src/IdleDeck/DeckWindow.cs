@@ -32,8 +32,11 @@ internal sealed class DeckWindow : Form
     private readonly System.Windows.Forms.Timer statusTimer = new() { Interval = 3000 };
     private ResourceUsage? usage;
     private bool sampling;
+    private bool minimized;
     private bool dashboardReady;
     private bool exitConfirmed;
+    private NotifyIcon? trayIcon;
+    private Form[] hiddenTrayWindows = [];
     private bool extensionBusy;
     private bool deletingGroup;
 
@@ -47,7 +50,7 @@ internal sealed class DeckWindow : Form
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new(1180, 780);
         MinimumSize = new(690, 560);
-        BackColor = Color.FromArgb(17, 18, 20);
+        BackColor = WindowTheme.Background;
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor, TabStop = false };
         splash = new StartupSplash { BackColor = BackColor };
@@ -55,6 +58,14 @@ internal sealed class DeckWindow : Form
         Controls.Add(splash);
         splash.BringToFront();
         Shown += InitializeView;
+        Resize += (_, _) =>
+        {
+            var current = WindowState == FormWindowState.Minimized;
+            if (minimized == current) return;
+            minimized = current;
+            workspace.RefreshFramePresentation();
+            if (!minimized) PublishStatus();
+        };
         Activated += (_, _) => view.CoreWebView2?.PostWebMessageAsJson("{\"event\":\"activated\"}");
         workspace.StatusChanged += PublishStatus;
         statusTimer.Tick += SampleStatus;
@@ -62,17 +73,77 @@ internal sealed class DeckWindow : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (e.CloseReason != CloseReason.WindowsShutDown && dashboardReady && startup.Task.IsCompletedSuccessfully && !exitConfirmed
-            && store.State.Accounts.Any(account => !account.Archived))
+        if (e.CloseReason is CloseReason.UserClosing or CloseReason.TaskManagerClosing && dashboardReady && startup.Task.IsCompletedSuccessfully && !exitConfirmed)
         {
-            e.Cancel = true;
-            Reply(new { @event = "confirmExit" });
+            switch (store.CloseAction)
+            {
+                case "confirm":
+                    e.Cancel = true;
+                    BeginInvoke(() => Reply(new { @event = "confirmExit" }));
+                    break;
+                case "tray":
+                    e.Cancel = true;
+                    BeginInvoke(MoveToTray);
+                    break;
+            }
         }
         base.OnFormClosing(e);
     }
 
+    private void MoveToTray()
+    {
+        if (IsDisposed || !Visible) return;
+        trayIcon ??= CreateTrayIcon();
+        trayIcon.Visible = true;
+        hiddenTrayWindows = OwnedForms.Where(window => window.Visible).ToArray();
+        foreach (var window in hiddenTrayWindows) window.Hide();
+        Hide();
+        workspace.RefreshFramePresentation();
+    }
+
+    private NotifyIcon CreateTrayIcon()
+    {
+        var menu = new ContextMenuStrip();
+        var open = menu.Items.Add(AppLanguage.Text("Abrir o GhostDeck"), null, (_, _) => RestoreFromTray());
+        var exit = menu.Items.Add(AppLanguage.Text("Sair do GhostDeck"), null, (_, _) => BeginInvoke(CloseConfirmed));
+        menu.Opening += (_, _) =>
+        {
+            open.Text = AppLanguage.Text("Abrir o GhostDeck");
+            exit.Text = AppLanguage.Text("Sair do GhostDeck");
+        };
+        var icon = new NotifyIcon { Icon = Icon, Text = "GhostDeck", ContextMenuStrip = menu };
+        icon.MouseDoubleClick += (_, args) => { if (args.Button == MouseButtons.Left) RestoreFromTray(); };
+        return icon;
+    }
+
+    private void RestoreFromTray()
+    {
+        if (IsDisposed || trayIcon is not { Visible: true }) return;
+        Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        foreach (var window in hiddenTrayWindows)
+            if (!window.IsDisposed) window.Show();
+        hiddenTrayWindows = [];
+        trayIcon.Visible = false;
+        workspace.RefreshFramePresentation();
+        PublishStatus();
+        Activate();
+    }
+
+    private void CloseConfirmed()
+    {
+        exitConfirmed = true;
+        Close();
+    }
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        if (trayIcon is { } icon)
+        {
+            icon.Visible = false;
+            icon.ContextMenuStrip?.Dispose();
+            icon.Dispose();
+        }
         statusTimer.Dispose();
         closing.Cancel();
         workspace.Dispose();
@@ -86,11 +157,7 @@ internal sealed class DeckWindow : Form
         try
         {
             workspace.Tick();
-            if (sampling || WindowState == FormWindowState.Minimized)
-            {
-                PublishStatus();
-                return;
-            }
+            if (sampling || minimized || !Visible) return;
             sampling = true;
             try
             {
@@ -109,7 +176,7 @@ internal sealed class DeckWindow : Form
 
     private void PublishStatus(bool sampled)
     {
-        if (!dashboardReady || IsDisposed) return;
+        if (!dashboardReady || IsDisposed || minimized || !Visible) return;
         var today = DateOnly.FromDateTime(DateTime.Now);
         Reply(new { @event = "gameStatus", sampled, games = workspace.Status(),
             activity = (store.State.Activity ?? []).Where(item => item.Day == today).ToArray(), usage });
@@ -222,6 +289,35 @@ internal sealed class DeckWindow : Form
                     workspace.RefreshLanguage();
                 }
                 return Snapshot();
+            case "setTheme":
+                var theme = ReadString(payload, "theme");
+                if (!WindowTheme.Supports(theme)) throw new ArgumentException("Escolha um tema disponível.");
+                if (theme != WindowTheme.Current)
+                {
+                    store.SaveTheme(theme);
+                    WindowTheme.Use(theme);
+                    BackColor = WindowTheme.Background;
+                    view.DefaultBackgroundColor = BackColor;
+                    WindowTheme.Apply(Handle);
+                    workspace.RefreshTheme();
+                }
+                return new { theme = WindowTheme.Current };
+            case "setGameFpsLimit":
+                if (!payload.TryGetProperty("fps", out var requestedFps) || requestedFps.ValueKind != JsonValueKind.Number
+                    || !requestedFps.TryGetInt32(out var fps) || !GameFrameLimiter.Supports(fps))
+                    throw new ArgumentException("Escolha um limite de FPS disponível.");
+                if (store.GameFpsLimit != fps)
+                {
+                    store.SaveGameFpsLimit(fps);
+                    workspace.RefreshGameFrameRate();
+                }
+                return new { gameFpsLimit = store.GameFpsLimit };
+            case "setCloseAction":
+                var closeAction = ReadString(payload, "closeAction");
+                if (closeAction is not ("confirm" or "tray" or "exit"))
+                    throw new ArgumentException("Escolha uma opção disponível para fechar a janela.");
+                if (store.CloseAction != closeAction) store.SaveCloseAction(closeAction);
+                return new { closeAction = store.CloseAction };
             case "showDashboard":
                 if (startup.TrySetResult())
                 {
@@ -251,11 +347,11 @@ internal sealed class DeckWindow : Form
             case "zoomGame": return UpdatePreferences(payload, false);
             case "pauseGame": await workspace.ChangePause(store.ActiveAccount(Id(payload)).Id); break;
             case "detachGame": await workspace.ToggleDetached(store.ActiveAccount(Id(payload))); break;
-            case "requestExit": BeginInvoke(Close); break;
-            case "confirmExit":
-                exitConfirmed = true;
-                BeginInvoke(Close);
+            case "requestExit":
+                if (store.CloseAction == "tray") BeginInvoke(CloseConfirmed);
+                else BeginInvoke(Close);
                 break;
+            case "confirmExit": BeginInvoke(CloseConfirmed); break;
             case "extensionOptions": await OpenExtension(payload, false); break;
             case "extensionPopup": await OpenExtension(payload, true); break;
             case "extensions": return await Extensions(store.ActiveAccount(Id(payload)));
@@ -281,7 +377,7 @@ internal sealed class DeckWindow : Form
         return null;
     }
 
-    private object Snapshot(Guid? createdId = null) => new { store.State.Accounts, groups = store.State.Groups ?? [], language = AppLanguage.Current, createdId };
+    private object Snapshot(Guid? createdId = null) => new { store.State.Accounts, groups = store.State.Groups ?? [], language = AppLanguage.Current, theme = WindowTheme.Current, gameFpsLimit = store.GameFpsLimit, closeAction = store.CloseAction, createdId };
 
     private object SaveGroup(JsonElement payload)
     {

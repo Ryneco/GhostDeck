@@ -50,6 +50,7 @@ internal sealed class StartupSplash : Control
     {
         var graphics = e.Graphics;
         var highContrast = SystemInformation.HighContrast;
+        var light = WindowTheme.IsLight;
         var background = highContrast ? SystemColors.Window : BackColor;
         graphics.Clear(background);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -67,7 +68,7 @@ internal sealed class StartupSplash : Control
             halo.AddEllipse(-278, -248, 556, 436);
             using var glow = new PathGradientBrush(halo)
             {
-                CenterColor = Color.FromArgb(40, 36, 49),
+                CenterColor = light ? Color.FromArgb(227, 219, 247) : Color.FromArgb(40, 36, 49),
                 SurroundColors = [background],
                 CenterPoint = new PointF(0, -70)
             };
@@ -75,8 +76,9 @@ internal sealed class StartupSplash : Control
         }
 
         using var tile = new LinearGradientBrush(new PointF(0, -132), new PointF(0, -20),
-            highContrast ? background : Color.FromArgb(56, 51, 65), highContrast ? background : Color.FromArgb(31, 29, 36));
-        using var outline = new Pen(highContrast ? SystemColors.WindowText : Color.FromArgb(86, 79, 99));
+            highContrast ? background : light ? Color.FromArgb(250, 247, 255) : Color.FromArgb(56, 51, 65),
+            highContrast ? background : light ? Color.FromArgb(218, 210, 238) : Color.FromArgb(31, 29, 36));
+        using var outline = new Pen(highContrast ? SystemColors.WindowText : light ? Color.FromArgb(173, 159, 199) : Color.FromArgb(86, 79, 99));
         graphics.FillPath(tile, badge);
         graphics.DrawPath(outline, badge);
 
@@ -84,14 +86,14 @@ internal sealed class StartupSplash : Control
         var lift = (float)Math.Sin(seconds * 3.1) * 3;
         graphics.DrawImage(mascot, new RectangleF(-47, -123 + lift, 94, 94));
 
-        using var title = new SolidBrush(highContrast ? SystemColors.WindowText : Color.FromArgb(248, 247, 251));
-        using var caption = new SolidBrush(highContrast ? SystemColors.WindowText : Color.FromArgb(186, 182, 197));
+        using var title = new SolidBrush(highContrast ? SystemColors.WindowText : light ? WindowTheme.Foreground : Color.FromArgb(248, 247, 251));
+        using var caption = new SolidBrush(highContrast ? SystemColors.WindowText : light ? Color.FromArgb(84, 75, 106) : Color.FromArgb(186, 182, 197));
         graphics.DrawString("GhostDeck", headingFont, title, new PointF(0, -4), centered);
         graphics.DrawString(status, statusFont, caption, new PointF(0, 47), centered);
 
-        using var track = new Pen(highContrast ? SystemColors.GrayText : Color.FromArgb(57, 53, 65), 3)
+        using var track = new Pen(highContrast ? SystemColors.GrayText : light ? Color.FromArgb(201, 191, 221) : Color.FromArgb(57, 53, 65), 3)
             { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        using var accent = new Pen(highContrast ? SystemColors.Highlight : Color.FromArgb(215, 204, 237), 3)
+        using var accent = new Pen(highContrast ? SystemColors.Highlight : light ? Color.FromArgb(100, 74, 151) : Color.FromArgb(215, 204, 237), 3)
             { StartCap = LineCap.Round, EndCap = LineCap.Round };
         graphics.DrawLine(track, -69, 81, 69, 81);
         var progress = animated ? (1 - Math.Cos(seconds * 3.6)) / 2 : 0.5;
