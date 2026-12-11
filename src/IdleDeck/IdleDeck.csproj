@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>GhostDeck</AssemblyName>
     <Product>GhostDeck</Product>
-    <VersionPrefix>1.0.4</VersionPrefix>
+    <VersionPrefix>1.0.5</VersionPrefix>
     <Description>Gerenciador de contas para jogos idle</Description>
     <ApplicationIcon>ghostdeck.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -18,6 +18,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <EmbeddedResource Include="ui\*" LogicalName="ui/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\..\packaging\GhostDeckSymbol.png" LogicalName="ui/ghostdeck-symbol.png" />
   </ItemGroup>
   <Target Name="KeepWinFormsWebView2References" BeforeTargets="ResolveAssemblyReferences">
     <ItemGroup>

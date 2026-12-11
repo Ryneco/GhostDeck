@@ -55,6 +55,7 @@ const resourceHistory = new Map();
 const paintedCharts = new WeakMap();
 let countFormat = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 });
 const openGames = new Set();
+const favicons = new Map();
 const startingGames = new Map();
 const failedGames = new Map();
 let ready = false;
@@ -65,6 +66,15 @@ let gameFpsLimit = 60;
 let closeAction = "confirm";
 
 bridge?.addEventListener("message", ({ data }) => {
+  if (data.event === "faviconChanged") {
+    if (!accountsById.has(data.id)) return;
+    if (data.favicon) favicons.set(data.id, data.favicon);
+    else favicons.delete(data.id);
+    const tabIcon = $(`.desk-tab[data-account="${CSS.escape(data.id)}"] .site-favicon`);
+    if (tabIcon) setFavicon(tabIcon, data.favicon);
+    updateGroupFavicons();
+    return;
+  }
   if (data.event === "gameStatus") {
     gameStatus = new Map(data.games.map((game) => [game.id, game]));
     savedActivity = new Map(data.activity.map((activity) => [activity.accountId, activity]));
@@ -313,6 +323,32 @@ function accountGroupId(account) {
   return groupsById.has(account?.groupId) ? account.groupId : "";
 }
 
+function faviconImage() {
+  const image = element("img", "site-favicon");
+  image.alt = "";
+  image.hidden = true;
+  return image;
+}
+
+function setFavicon(image, favicon) {
+  if (image.hidden === !favicon && image.getAttribute("src") === (favicon || null)) return;
+  if (favicon) image.src = favicon;
+  else image.removeAttribute("src");
+  image.hidden = !favicon;
+}
+
+function updateGroupFavicons() {
+  const first = new Map();
+  for (const id of layout.tabOrder) {
+    const account = accountsById.get(id);
+    if (!account || !openGames.has(id)) continue;
+    const groupId = accountGroupId(account);
+    if (!first.has(groupId)) first.set(groupId, id);
+  }
+  for (const control of $("#group-shortcuts").children)
+    setFavicon(control.querySelector(".site-favicon"), favicons.get(first.get(control.dataset.groupId)));
+}
+
 function renderAccounts(accounts, focused) {
   setText($("#account-count"), accounts.length);
   const groups = new Map(snapshot.groups.map((group) => [group.id, { ...group, accounts: [] }]));
@@ -357,12 +393,14 @@ function renderAccounts(accounts, focused) {
     control.setAttribute("aria-controls", "group-menu");
     control.setAttribute("aria-expanded", "false");
     if (group.id) control.append(element("span", "group-shortcut-label"));
+    control.append(faviconImage());
     return control;
   }, (control, group) => {
     control.title = group.name;
     control.setAttribute("aria-label", group.name);
     if (group.id) setText(control.firstElementChild, initials(group.name));
   });
+  updateGroupFavicons();
   const archived = snapshot.accounts.filter((account) => account.archived).length;
   $("#archive-button").hidden = archived === 0;
   $("#archive-count").textContent = archived;
@@ -609,6 +647,7 @@ function applySnapshot(data) {
     saveLayout();
   }
   for (const id of openGames) if (!activeIds.has(id)) openGames.delete(id);
+  for (const id of favicons.keys()) if (!activeIds.has(id)) favicons.delete(id);
   for (const id of failedGames.keys()) if (!activeIds.has(id)) failedGames.delete(id);
   for (const id of resourceHistory.keys()) if (!activeIds.has(id)) resourceHistory.delete(id);
   renderWorkspace();
@@ -628,6 +667,7 @@ function createTab(account) {
   select.setAttribute("aria-keyshortcuts", "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight");
   const avatar = element("span", "desk-avatar");
   avatar.setAttribute("aria-hidden", "true");
+  avatar.append(element("span"), faviconImage());
   select.replaceChildren(avatar, element("span", "desk-tab-name"));
   tab.append(select, button("deleteAccount", "", "icon", "close", account.id));
   return tab;
@@ -638,7 +678,8 @@ function updateTab(tab, account) {
   const select = tab.firstElementChild;
   select.title = account.name;
   markSelected(tab, "active", account.id === selectedGame);
-  setText(tab.querySelector(".desk-avatar"), initials(account.name));
+  setText(tab.querySelector(".desk-avatar > span"), initials(account.name));
+  setFavicon(tab.querySelector(".site-favicon"), favicons.get(account.id));
   setText(tab.querySelector(".desk-tab-name"), account.name);
   const close = tab.lastElementChild;
   close.title = t("Excluir conta de {0}", account.name);
@@ -959,6 +1000,7 @@ function startGame(id, automatic = false) {
     if (!automatic) throw error;
   }).finally(() => {
     startingGames.delete(id);
+    updateGroupFavicons();
     if (id === selectedGame) {
       renderDetails(accountsById.get(id));
       renderLayout();

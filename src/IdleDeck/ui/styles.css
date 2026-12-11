@@ -128,6 +128,10 @@ h1, h2, h3, p { margin: 0; }
   font-weight: 680;
 }
 .group-shortcut-label { overflow: hidden; white-space: nowrap; }
+.site-favicon { display: block; flex: none; width: 16px; height: 16px; object-fit: contain; }
+.group-shortcut > .site-favicon { width: 24px; height: 24px; }
+.group-shortcut:has(> .site-favicon:not([hidden])) > :is(.group-shortcut-label, .icon),
+.desk-avatar:has(> .site-favicon:not([hidden])) > span { display: none; }
 .group-shortcut.button:hover { background: var(--raised); border-color: var(--strong-line); color: var(--text-strong); }
 .group-shortcut.button[aria-current="true"] { background: var(--theme-fill); border-color: var(--theme-line); color: var(--text-strong); }
 .group-shortcut[aria-current="true"]::before {
@@ -440,6 +444,7 @@ h1, h2, h3, p { margin: 0; }
 .desk-tab-select { flex: 1 1 auto; padding: 4px 5px 4px 6px; min-width: 0; min-height: 30px; justify-content: start; touch-action: none; }
 .desk-tab .desk-tab-select:not(:disabled):hover { background: transparent; }
 .desk-avatar { min-width: 20px; height: 20px; padding-inline: 3px; border-radius: 5px; font-size: .63rem; }
+.desk-avatar:has(> .site-favicon:not([hidden])) { padding: 0; border: 0; background: transparent; }
 .desk-tab .button-icon { flex-basis: 23px; width: 23px; min-height: 23px; align-self: center; margin-right: 2px; }
 .desk-tab .button-icon:not(:disabled):hover { background: #ffffff1d; border-color: #ffffff1a; color: var(--text-strong); }
 .desk-tab .i-close::before { font-size: 10px; }
@@ -449,7 +454,8 @@ h1, h2, h3, p { margin: 0; }
 .desk-actions { display: flex; align-items: center; gap: 3px; min-width: 0; margin-top: 7px; padding: 2px 5px; border: 1px solid #2d3035; border-radius: 8px; background: #1b1d20; }
 .desk-actions .button { min-height: 29px; }
 .desk-actions .button-icon { width: 29px; flex-basis: 29px; }
-.desk-host { flex: 1; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .75rem; padding-left: 5px; }
+.desk-host { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; color: var(--muted); font-size: .75rem; padding-left: 5px; }
+#desk-host { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .zoom-controls { display: flex; flex: 0 0 auto; align-items: center; gap: 2px; padding-left: 5px; border-left: 1px solid #323438; }
 .zoom-controls output { color: #e5e7ec; font-size: .73rem; min-width: 33px; text-align: center; font-variant-numeric: tabular-nums; }
 .zoom-controls .zoom-preset { font-size: .71rem; padding-inline: 6px; }

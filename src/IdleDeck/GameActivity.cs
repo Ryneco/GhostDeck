@@ -1,5 +1,7 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -36,6 +38,9 @@ internal sealed partial class GameWorkspace
         public GameFrameLimiter FrameLimiter { get; } = frameLimiter;
         public string? StartupUrl { get; set; }
         public Uri? LastAddress { get; set; }
+        public string? Favicon { get; set; }
+        public int FaviconRevision { get; set; }
+        public bool LoadingFavicon { get; set; }
         public ulong NavigationId { get; set; }
         public bool Ready { get; set; }
         public bool Error { get; set; }
@@ -65,6 +70,7 @@ internal sealed partial class GameWorkspace
     private void AttachHealth(Session session)
     {
         var core = session.View.CoreWebView2;
+        core.FaviconChanged += async (_, _) => await UpdateFavicon(session, core);
         core.NavigationStarting += (_, args) =>
         {
             if (args.Cancel || session.Closing || session.StartupUrl is null || !Uri.TryCreate(args.Uri, UriKind.Absolute, out var address)
@@ -72,6 +78,11 @@ internal sealed partial class GameWorkspace
             AdvanceActivity(session, DateTimeOffset.Now);
             if (session.NavigationId != args.NavigationId || session.LastAddress != address) session.ExtensionReloadPending = false;
             session.NavigationId = args.NavigationId;
+            if (session.LastAddress?.GetLeftPart(UriPartial.Authority) != address.GetLeftPart(UriPartial.Authority))
+            {
+                session.FaviconRevision++;
+                SetFavicon(session, null);
+            }
             session.LastAddress = address;
             session.Ready = false;
             session.Error = false;
@@ -101,8 +112,160 @@ internal sealed partial class GameWorkspace
                 session.NextProbe = now + ProbeInterval;
             }
             ReloadForExtensionChange(session);
+            if (session.Ready && session.Favicon is null) _ = UpdateFavicon(session, core);
             StatusChanged?.Invoke();
         };
+    }
+
+    private async Task UpdateFavicon(Session session, CoreWebView2 core)
+    {
+        session.FaviconRevision++;
+        if (session.LoadingFavicon || session.Closing || session.View.IsDisposed) return;
+        session.LoadingFavicon = true;
+        try
+        {
+            while (!session.Closing && !session.View.IsDisposed)
+            {
+                var revision = session.FaviconRevision;
+                var favicon = await ReadFavicon(session, core);
+                if (revision != session.FaviconRevision) continue;
+                if (!session.Closing && !session.View.IsDisposed) SetFavicon(session, favicon);
+                break;
+            }
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException or IOException or NotImplementedException or NotSupportedException or OperationCanceledException)
+        {
+            Trace.WriteLine(error);
+        }
+        finally { session.LoadingFavicon = false; }
+    }
+
+    private static async Task<string?> ReadFavicon(Session session, CoreWebView2 core)
+    {
+        if (string.IsNullOrEmpty(core.FaviconUri) || session.LastAddress is not { } address
+            || !Uri.TryCreate(core.Source, UriKind.Absolute, out var source)
+            || source.GetLeftPart(UriPartial.Authority) != address.GetLeftPart(UriPartial.Authority))
+            return null;
+
+        const int limit = 64 * 1024;
+        using var png = new MemoryStream();
+        using (var image = await core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png))
+        {
+            if (image is null || !image.CanRead) return null;
+            var chunk = new byte[4096];
+            // The WebView2 COM stream requires reads at buffer offset zero on the WebView thread.
+            for (int length; (length = image.Read(chunk, 0, chunk.Length)) > 0;)
+            {
+                if (png.Length + length > limit) return null;
+                png.Write(chunk, 0, length);
+            }
+        }
+        if (png.Length < 24) return null;
+        var bytes = png.GetBuffer();
+        var width = BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16, 4));
+        var height = BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20, 4));
+        var native = "data:image/png;base64," + Convert.ToBase64String(bytes, 0, (int)png.Length);
+        if (Math.Max(width, height) >= 48) return native;
+        return await ReadLargerFavicon(core, source, Math.Max(width, height)) ?? native;
+    }
+
+    private static async Task<string?> ReadLargerFavicon(CoreWebView2 core, Uri source, int nativeSize)
+    {
+        // Keep the request in the game's WebView. Only fetch a larger icon advertised by the same site.
+        var script = LargerFaviconScript.Replace("EXPECTED_ORIGIN", JsonSerializer.Serialize(source.GetLeftPart(UriPartial.Authority)))
+            .Replace("NATIVE_SIZE", nativeSize.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        try
+        {
+            var command = JsonSerializer.Serialize(new { expression = script, awaitPromise = true, returnByValue = true });
+            var result = await core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", command)
+                .WaitAsync(TimeSpan.FromSeconds(3));
+            using var json = JsonDocument.Parse(result);
+            if (json.RootElement.TryGetProperty("result", out var output) && output.TryGetProperty("value", out var value)
+                && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: <= 32000 } icon
+                && icon.StartsWith("data:image/png;base64,iVBORw0KGgo", StringComparison.Ordinal))
+                return icon;
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException or TimeoutException or JsonException)
+        {
+            Trace.WriteLine(error);
+        }
+        return null;
+    }
+
+    private const string LargerFaviconScript = """
+        (async () => {
+          if (location.origin !== EXPECTED_ORIGIN) return null;
+          let candidate;
+          let best = Math.max(31, NATIVE_SIZE);
+          for (const link of document.querySelectorAll('link[rel~="icon"][href], link[rel~="apple-touch-icon"][href]')) {
+            const url = new URL(link.href, location.href);
+            if (url.origin !== location.origin || !/^https?:$/.test(url.protocol) ||
+                (link.media && !matchMedia(link.media).matches)) continue;
+            let size = link.type === "image/svg+xml" || url.pathname.endsWith(".svg") ? 1024 : 0;
+            for (const dimensions of link.sizes) {
+              if (/^\d+x\d+$/i.test(dimensions)) {
+                const [width, height] = dimensions.toLowerCase().split("x").map(Number);
+                size = Math.max(size, Math.min(width, height));
+              }
+            }
+            if (size > best) {
+              candidate = url;
+              best = size;
+            }
+          }
+          if (!candidate) return null;
+          const response = await fetch(candidate, { redirect: "error", signal: AbortSignal.timeout(2200) });
+          const type = response.headers.get("Content-Type");
+          if (!response.ok || !response.body || !type?.startsWith("image/")) return null;
+          const stream = response.body.getReader();
+          const parts = [];
+          let length = 0;
+          for (;;) {
+            const { value, done } = await stream.read();
+            if (done) break;
+            length += value.byteLength;
+            if (length > 256 * 1024) {
+              await stream.cancel();
+              return null;
+            }
+            parts.push(value);
+          }
+          const blob = new Blob(parts, { type });
+          const image = await createImageBitmap(blob).catch(async () => {
+            const url = URL.createObjectURL(blob);
+            try {
+              const fallback = new Image();
+              fallback.src = url;
+              await fallback.decode();
+              return fallback;
+            } finally {
+              URL.revokeObjectURL(url);
+            }
+          });
+          try {
+            const width = image.naturalWidth ?? image.width;
+            const height = image.naturalHeight ?? image.height;
+            const size = Math.max(width, height);
+            if (size <= NATIVE_SIZE) return null;
+            const ratio = Math.min(1, 64 / size);
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(width * ratio));
+            canvas.height = Math.max(1, Math.round(height * ratio));
+            const context = canvas.getContext("2d");
+            context.imageSmoothingQuality = "high";
+            context.drawImage(image, 0, 0, canvas.width, canvas.height);
+            return canvas.toDataURL("image/png");
+          } finally {
+            image.close?.();
+          }
+        })().catch(() => null)
+        """;
+
+    private void SetFavicon(Session session, string? favicon)
+    {
+        if (session.Favicon == favicon) return;
+        session.Favicon = favicon;
+        FaviconChanged?.Invoke(session.Id, favicon);
     }
 
     private static bool IsNetworkError(CoreWebView2WebErrorStatus error) => error is CoreWebView2WebErrorStatus.Timeout

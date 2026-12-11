@@ -20,6 +20,7 @@ internal sealed class DeckWindow : Form
         ["/app.js"] = "application/javascript; charset=utf-8",
         ["/translations.json"] = "application/json; charset=utf-8",
         ["/ghostdeck.png"] = "image/png",
+        ["/ghostdeck-symbol.png"] = "image/png",
         ["/hero.jpg"] = "image/jpeg"
     };
     private static readonly string[] Colors = ["ember", "violet", "ocean", "fern", "ochre", "rose"];
@@ -71,6 +72,10 @@ internal sealed class DeckWindow : Form
         Activated += (_, _) => view.CoreWebView2?.PostWebMessageAsJson("{\"event\":\"activated\"}");
         workspace.StatusChanged += PublishStatus;
         workspace.GameFocused += () => Reply(new { @event = "gameFocused" });
+        workspace.FaviconChanged += (id, favicon) =>
+        {
+            if (dashboardReady) Reply(new { @event = "faviconChanged", id, favicon });
+        };
         statusTimer.Tick += SampleStatus;
     }
 
@@ -472,7 +477,9 @@ internal sealed class DeckWindow : Form
         if (id.Length > 0)
         {
             var original = store.ActiveAccount(Id(payload));
-            store.SaveAccount(original with { Name = name, Url = url, Color = color, GroupId = AccountGroupId(payload, original.GroupId) });
+            var updated = original with { Name = name, Url = url, Color = color, GroupId = AccountGroupId(payload, original.GroupId) };
+            store.SaveAccount(updated);
+            if (original.Url != updated.Url) workspace.UpdateAddress(updated);
         }
         else
         {

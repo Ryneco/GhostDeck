@@ -25,6 +25,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
 
     public event Action? StatusChanged;
     public event Action? GameFocused;
+    public event Action<Guid, string?>? FaviconChanged;
 
     public static string GameUrl(string raw)
     {
@@ -43,19 +44,44 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
     {
         var session = await GetSession(account.Id);
         if (session.Closing || !sessions.ContainsKey(account.Id)) return;
+        // The address may have been edited while the WebView was being initialized.
+        account = store.ActiveAccount(account.Id);
         ApplySettings(session, account);
-        if (session.StartupUrl != account.Url)
-        {
-            session.StartupUrl = account.Url;
-            session.View.CoreWebView2.Navigate(GameUrl(account.Url));
-        }
+        ApplyStartupAddress(session, account.Url);
         StatusChanged?.Invoke();
+    }
+
+    public void UpdateAddress(Account account)
+    {
+        if (sessions.TryGetValue(account.Id, out var pending) && pending.IsCompletedSuccessfully
+            && pending.Result is { Closing: false, StartupUrl: not null } session)
+            ApplyStartupAddress(session, account.Url);
+    }
+
+    private static bool ApplyStartupAddress(Session session, string url)
+    {
+        if (session.Paused || session.Pausing || session.StartupUrl == url) return false;
+        NavigateToStart(session, url);
+        return true;
+    }
+
+    private static void NavigateToStart(Session session, string url)
+    {
+        if (session.StartupUrl != url)
+        {
+            session.RetryAt = null;
+            session.Retries = 0;
+            session.Outage = false;
+            session.StartupUrl = url;
+        }
+        session.View.CoreWebView2.Navigate(GameUrl(url));
     }
 
     public async Task Reload(Guid accountId)
     {
         var session = await GetSession(accountId);
         Resume(session);
+        if (ApplyStartupAddress(session, store.ActiveAccount(accountId).Url)) return;
         if (session.RetryAt.HasValue && session.LastAddress is { } address) session.View.CoreWebView2.Navigate(address.AbsoluteUri);
         else session.View.CoreWebView2.Reload();
     }
@@ -64,8 +90,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
     {
         var session = await GetSession(account.Id);
         Resume(session);
-        session.StartupUrl = account.Url;
-        session.View.CoreWebView2.Navigate(GameUrl(account.Url));
+        NavigateToStart(session, store.ActiveAccount(account.Id).Url);
     }
 
     public async Task<CoreWebView2Profile> Profile(Guid accountId) => (await GetSession(accountId)).View.CoreWebView2.Profile;
@@ -106,7 +131,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         if (session.Paused)
         {
             Resume(session);
-            ReloadForExtensionChange(session);
+            if (!ApplyStartupAddress(session, store.ActiveAccount(id).Url)) ReloadForExtensionChange(session);
             return;
         }
         AdvanceActivity(session, DateTimeOffset.Now);

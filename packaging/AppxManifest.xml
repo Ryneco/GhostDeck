@@ -7,7 +7,7 @@
          IgnorableNamespaces="uap uap10 desktop rescap">
   <Identity Name="Ryneco.GhostDeck"
             Publisher="CN=D9EC896E-4C5D-4C2A-8E15-E5B9567012FC"
-            Version="1.0.4.0"
+            Version="1.0.5.0"
             ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>GhostDeck</DisplayName>
