@@ -340,12 +340,26 @@ internal sealed class DeckWindow : Form
                 {
                     "up" => -1,
                     "down" => 1,
-                    _ => throw new ArgumentException("Escolha para onde mover o grupo.")
+                    _ => throw new ArgumentException("Escolha uma direção para mover o item.")
                 };
                 store.MoveGroup(Id(payload), offset);
                 return Snapshot();
             case "deleteGroup": return await DeleteGroup(Id(payload));
             case "saveAccount": return SaveAccount(payload);
+            case "livePreview": return await workspace.LivePreview(Id(payload));
+            case "addLive":
+                CheckGroupDeletion();
+                var channel = LiveChannel.Parse(ReadString(payload, "channel"), ReadString(payload, "platform"));
+                var muted = !payload.TryGetProperty("muted", out var silent) || silent.ValueKind != JsonValueKind.False;
+                return Snapshot(store.AddLive(channel, muted, LiveProfile(payload)));
+            case "setAutoClaim":
+                CheckGroupDeletion();
+                if (ReadString(payload, "profile").Length == 0) throw new ArgumentException("Escolha um perfil de lives.");
+                var profile = LiveProfile(payload);
+                if (!payload.TryGetProperty("enabled", out var claim) || claim.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new ArgumentException("Ação desconhecida.");
+                store.SaveGroup(profile with { AutoClaim = claim.GetBoolean() });
+                return Snapshot();
             case "archiveAccount": return await SetArchived(Id(payload), true);
             case "restoreAccount": return await SetArchived(Id(payload), false);
             case "deleteAccount": return await DeleteAccount(Id(payload));
@@ -357,7 +371,12 @@ internal sealed class DeckWindow : Form
                     store.SaveAccount(current with { LastOpened = DateTimeOffset.Now });
                 break;
             case "placeGames":
-                if (payload.Deserialize<GameLayout>(DeckStore.Json) is { } layout) workspace.Place(layout);
+                if (payload.Deserialize<GameLayout>(DeckStore.Json) is { } layout)
+                {
+                    // DOM focus alone can leave the native keyboard focus in the game.
+                    if (layout.Overlay is not null && ContainsFocus && !view.ContainsFocus) view.Focus();
+                    workspace.Place(layout);
+                }
                 break;
             case "reloadGame": await workspace.Reload(store.ActiveAccount(Id(payload)).Id); break;
             case "homeGame": await workspace.Home(store.ActiveAccount(Id(payload))); break;
@@ -407,28 +426,50 @@ internal sealed class DeckWindow : Form
         createdId
     };
 
+    private AccountGroup LiveProfile(JsonElement payload)
+    {
+        var groups = store.State.Groups ?? [];
+        var id = ReadString(payload, "profile");
+        if (id.Length > 0)
+            return groups.FirstOrDefault(g => g.LiveProfileId != null && g.Id == ParseId(id))
+                ?? throw new ArgumentException("Escolha um perfil de lives.");
+        var name = ValidateGroupName(ReadString(payload, "profileName"), live: true);
+        return new(Guid.NewGuid(), name, Guid.NewGuid());
+    }
+
+    private string ValidateGroupName(string input, bool live, Guid? current = null)
+    {
+        var name = input.Trim();
+        if (name.Length is 0 or > 48 || name.Any(char.IsControl))
+            throw new ArgumentException(live ? "Digite um nome de até 48 caracteres para o perfil."
+                : "Digite um nome de até 48 caracteres para o grupo.");
+        if (name.Equals("Sem grupo", StringComparison.OrdinalIgnoreCase)
+            || (store.State.Groups ?? []).Any(group => group.Id != current && group.LiveProfileId.HasValue == live
+                && group.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException(live ? "Escolha um nome diferente para o perfil."
+                : "Escolha um nome diferente para o grupo.");
+        return name;
+    }
+
     private object SaveGroup(JsonElement payload)
     {
         CheckGroupDeletion();
-        var name = ReadString(payload, "name").Trim();
-        if (name.Length is 0 or > 48 || name.Any(char.IsControl))
-            throw new ArgumentException("Digite um nome de até 48 caracteres para o grupo.");
-        var groups = store.State.Groups ?? [];
-        var groupId = ReadString(payload, "id").Length == 0 ? Guid.NewGuid() : Id(payload);
-        if (ReadString(payload, "id").Length > 0 && !groups.Any(group => group.Id == groupId))
-            throw new ArgumentException("Grupo não encontrado.");
-        if (name.Equals("Sem grupo", StringComparison.OrdinalIgnoreCase)
-            || groups.Any(group => group.Id != groupId && group.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
-            throw new ArgumentException("Escolha um nome diferente para o grupo.");
-        store.SaveGroup(new(groupId, name));
-        return Snapshot();
+        var creating = ReadString(payload, "id").Length == 0;
+        var groupId = creating ? Guid.NewGuid() : Id(payload);
+        var prior = store.State.Groups?.FirstOrDefault(group => group.Id == groupId);
+        if (!creating && prior is null) throw new ArgumentException("Este item não existe mais.");
+        var live = prior is null ? payload.TryGetProperty("live", out var flag) && flag.ValueKind == JsonValueKind.True
+            : prior.LiveProfileId.HasValue;
+        var name = ValidateGroupName(ReadString(payload, "name"), live, prior?.Id);
+        store.SaveGroup(prior is null ? new(groupId, name, live ? Guid.NewGuid() : null) : prior with { Name = name });
+        return Snapshot(live && prior is null ? groupId : null);
     }
 
     private async Task<object> DeleteGroup(Guid id)
     {
         CheckExtensionBusy();
-        if (!(store.State.Groups ?? []).Any(group => group.Id == id))
-            throw new ArgumentException("Grupo não encontrado.");
+        var group = store.State.Groups?.FirstOrDefault(group => group.Id == id)
+            ?? throw new ArgumentException("Este item não existe mais.");
         deletingGroup = true;
         try
         {
@@ -443,7 +484,11 @@ internal sealed class DeckWindow : Form
                     Trace.WriteLine(error);
                 }
             }
-            if (failures.Count == 0) store.DeleteGroup(id);
+            if (failures.Count == 0)
+            {
+                if (group.LiveProfileId is { } profile) await workspace.DeleteProfile(profile);
+                store.DeleteGroup(id);
+            }
             PublishStatus();
             return new { store.State.Accounts, groups = store.State.Groups ?? [], failures };
         }
@@ -452,7 +497,7 @@ internal sealed class DeckWindow : Form
 
     private void CheckGroupDeletion()
     {
-        if (deletingGroup) throw new InvalidOperationException("Aguarde a exclusão do grupo em andamento.");
+        if (deletingGroup) throw new InvalidOperationException("Aguarde a conclusão da exclusão.");
     }
 
     private Guid? AccountGroupId(JsonElement payload, Guid? current)
@@ -460,7 +505,7 @@ internal sealed class DeckWindow : Form
         if (!payload.TryGetProperty("groupId", out _)) return current;
         var id = ReadString(payload, "groupId");
         if (id.Length == 0) return null;
-        if (Guid.TryParse(id, out var groupId) && (store.State.Groups ?? []).Any(group => group.Id == groupId)) return groupId;
+        if (Guid.TryParse(id, out var groupId) && (store.State.Groups ?? []).Any(group => group.Id == groupId && group.LiveProfileId is null)) return groupId;
         throw new ArgumentException("Escolha um grupo válido.");
     }
 
@@ -477,7 +522,14 @@ internal sealed class DeckWindow : Form
         if (id.Length > 0)
         {
             var original = store.ActiveAccount(Id(payload));
-            var updated = original with { Name = name, Url = url, Color = color, GroupId = AccountGroupId(payload, original.GroupId) };
+            if (original.Live)
+            {
+                url = LiveChannel.Parse(url).Url;
+                if (store.State.Accounts.Any(a => a.Id != original.Id && a.GroupId == original.GroupId && !a.Archived && a.Url == url))
+                    throw new ArgumentException("Este canal já está neste perfil.");
+            }
+            var groupId = original.Live ? original.GroupId : AccountGroupId(payload, original.GroupId);
+            var updated = original with { Name = name, Url = url, Color = color, GroupId = groupId };
             store.SaveAccount(updated);
             if (original.Url != updated.Url) workspace.UpdateAddress(updated);
         }
@@ -517,7 +569,8 @@ internal sealed class DeckWindow : Form
 
     private async Task DeleteAccountProfile(Guid id)
     {
-        await workspace.DeleteProfile(id);
+        if (store.LiveGroup(id) != null) await workspace.CloseLive(id);
+        else await workspace.DeleteProfile(id);
         store.DeleteAccount(id);
     }
 
@@ -678,7 +731,7 @@ internal sealed class DeckWindow : Form
             throw new ArgumentException("Escolha se a extensão deve ficar ativada.");
         var enabled = value.GetBoolean();
         var all = ReadString(payload, "target") == "all";
-        var accounts = all ? store.State.Accounts.Where(account => !account.Archived).ToArray() : [store.ActiveAccount(Id(payload))];
+        var accounts = all ? store.State.Accounts.Where(account => !account.Archived).DistinctBy(a => store.ProfileId(a.Id)).ToArray() : [store.ActiveAccount(Id(payload))];
         CheckExtensionBusy();
         extensionBusy = true;
         try
@@ -713,7 +766,7 @@ internal sealed class DeckWindow : Form
         var link = StoreLink.Parse(ReadString(payload, "url"));
         var target = ReadString(payload, "target");
         var accounts = target == "all"
-            ? store.State.Accounts.Where(account => !account.Archived).ToArray()
+            ? store.State.Accounts.Where(account => !account.Archived).DistinctBy(a => store.ProfileId(a.Id)).ToArray()
             : [store.ActiveAccount(ParseId(target))];
         if (accounts.Length == 0) throw new InvalidOperationException("Adicione uma conta antes de instalar uma extensão.");
 

@@ -8,15 +8,15 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace IdleDeck;
 
-internal sealed record ResourceUsage(long? Bytes, double? Cpu);
+internal sealed record ResourceUsage(long? Bytes, double? Cpu, bool Shared = false, bool Partial = false);
 internal sealed record GameStatus(Guid Id, string State, bool Detached, int? RetrySeconds,
-    int Zoom, bool Muted, AccountActivity Activity, ResourceUsage? Usage);
+    int Zoom, bool Muted, AccountActivity Activity, ResourceUsage? Usage, LivePlayback? Playback);
 
 internal sealed partial class GameWorkspace
 {
     private static readonly TimeSpan ProbeInterval = TimeSpan.FromSeconds(25);
     private static readonly TimeSpan BackgroundMemoryDelay = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan RendererSampleInterval = TimeSpan.FromSeconds(12);
+    private static readonly TimeSpan RendererSampleInterval = TimeSpan.FromSeconds(6);
     private readonly CancellationTokenSource lifetime = new();
     private readonly HttpClient healthClient = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     {
@@ -31,11 +31,16 @@ internal sealed partial class GameWorkspace
     private long lastRendererSample;
     private DateTimeOffset nextSave = DateTimeOffset.UtcNow.AddSeconds(30);
 
-    private sealed class Session(Guid id, WebView2 view, AccountActivity activity, GameFrameLimiter frameLimiter)
+    private sealed class Session(Guid id, WebView2 view, AccountActivity activity, GameFrameLimiter? frameLimiter)
     {
         public Guid Id { get; } = id;
         public WebView2 View { get; } = view;
-        public GameFrameLimiter FrameLimiter { get; } = frameLimiter;
+        public GameFrameLimiter? FrameLimiter { get; } = frameLimiter;
+        public bool Live => FrameLimiter is null;
+        public LivePlayback? Playback { get; set; }
+        public bool ReadingPlayback { get; set; }
+        public DateTimeOffset? LiveWarmupStart { get; set; }
+        public bool RetriedLiveStart { get; set; }
         public string? StartupUrl { get; set; }
         public Uri? LastAddress { get; set; }
         public string? Favicon { get; set; }
@@ -59,7 +64,7 @@ internal sealed partial class GameWorkspace
         public AccountActivity Activity { get; set; } = activity;
         public ResourceUsage? Usage { get; set; }
         public Form? Window { get; set; }
-        public Rectangle PopupCutout { get; set; }
+        public GameOverlay? PopupCutout { get; set; }
         public DateTimeOffset LastShown { get; set; } = DateTimeOffset.Now;
         public bool LowMemory { get; set; }
     }
@@ -78,6 +83,13 @@ internal sealed partial class GameWorkspace
             AdvanceActivity(session, DateTimeOffset.Now);
             if (session.NavigationId != args.NavigationId || session.LastAddress != address) session.ExtensionReloadPending = false;
             session.NavigationId = args.NavigationId;
+            session.Playback = null;
+            if (session.Live)
+            {
+                session.LiveWarmupStart = LiveChannel.MatchesChannel(address, session.StartupUrl)
+                    ? DateTimeOffset.UtcNow : null;
+                PlaceSession(session.Id, session);
+            }
             if (session.LastAddress?.GetLeftPart(UriPartial.Authority) != address.GetLeftPart(UriPartial.Authority))
             {
                 session.FaviconRevision++;
@@ -378,6 +390,36 @@ internal sealed partial class GameWorkspace
         session.View.CoreWebView2.Navigate(address.AbsoluteUri);
     }
 
+    private async Task ReadPlayback(Session session)
+    {
+        session.ReadingPlayback = true;
+        var navigation = session.NavigationId;
+        try
+        {
+            var playback = await LiveChannel.ReadAsync(session.View.CoreWebView2, session.StartupUrl, store.LiveGroup(session.Id)?.AutoClaim == true);
+            if (session.Closing || session.View.IsDisposed || session.NavigationId != navigation || session.Pausing || session.Paused) return;
+            var previous = session.Playback;
+            session.Playback = playback;
+            if (playback?.State == "shell" && previous?.State == "shell" && !session.RetriedLiveStart &&
+                session.LiveWarmupStart is { } start && DateTimeOffset.UtcNow - start >= TimeSpan.FromSeconds(20) &&
+                session.Window is null && !placements.ContainsKey(session.Id))
+            {
+                session.RetriedLiveStart = true;
+                session.View.CoreWebView2.Reload();
+                return;
+            }
+            // Wait for a second playback sample so a quality change can finish before hiding the view.
+            if (session.LiveWarmupStart.HasValue && playback?.Playing == true && previous?.Playing == true)
+            {
+                session.LiveWarmupStart = null;
+                PlaceSession(session.Id, session);
+            }
+            if (previous != playback) StatusChanged?.Invoke();
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException) { Trace.WriteLine(error); }
+        finally { session.ReadingPlayback = false; }
+    }
+
     public void Tick()
     {
         var now = DateTimeOffset.Now;
@@ -386,7 +428,13 @@ internal sealed partial class GameWorkspace
         {
             AdvanceActivity(session, now);
             if (session.Paused || session.Pausing) continue;
-            if (placements.ContainsKey(session.Id) || session.Window is not null) session.LastShown = now;
+            if (session.LiveWarmupStart is { } start && now - start >= TimeSpan.FromSeconds(30))
+            {
+                session.LiveWarmupStart = null;
+                PlaceSession(session.Id, session);
+            }
+            if (session.Live && session.Ready && !session.ReadingPlayback) _ = ReadPlayback(session);
+            if (session.LiveWarmupStart.HasValue || placements.ContainsKey(session.Id) || session.Window is not null) session.LastShown = now;
             else if (session.Ready && now - session.LastShown >= BackgroundMemoryDelay) SetMemoryTarget(session, true);
             if (session.ProbePending) continue;
             if (session.RetryAt is { } retry && retry <= now)
@@ -394,7 +442,7 @@ internal sealed partial class GameWorkspace
                 if (session.KeepPageDuringOutage) _ = CheckConnection(session, true, lifetime.Token);
                 else NavigateForRetry(session);
             }
-            else if (session.Ready && session.NextProbe <= now) _ = CheckConnection(session, false, lifetime.Token);
+            else if (!session.Live && session.Ready && session.NextProbe <= now) _ = CheckConnection(session, false, lifetime.Token);
         }
         if (now >= nextSave)
         {
@@ -443,12 +491,29 @@ internal sealed partial class GameWorkspace
                 }
             }
         }
+        // Multiple top-level frames can share a renderer. Group any popups with their
+        // owning tab before dividing a process, even if it contains several iframes.
+        var owners = new Dictionary<uint, Guid>();
+        foreach (var session in open)
+            if (!session.Closing && !session.View.IsDisposed && session.View.CoreWebView2 is { } core)
+                owners[core.FrameId] = session.Id;
+        foreach (var (dialog, account) in dialogs)
+            if (!dialog.IsDisposed && dialog.Controls.OfType<WebView2>().FirstOrDefault()?.CoreWebView2 is { } child)
+                owners[child.FrameId] = account;
+        var perTab = new Dictionary<Guid, HashSet<int>>();
+        var shares = new Dictionary<int, int>();
+        foreach (var (frame, ids) in rendererFrames)
+        {
+            if (!owners.TryGetValue(frame, out var account)) continue;
+            if (!perTab.TryGetValue(account, out var tabIds)) perTab.Add(account, tabIds = []);
+            foreach (var id in ids)
+                if (processes.Contains(id) && tabIds.Add(id)) shares[id] = shares.GetValueOrDefault(id) + 1;
+        }
         var sample = await Task.Run(() => sampler.Sample(processes));
         if (disposed) return null;
         foreach (var session in open)
         {
-            if (session.Closing || session.View.IsDisposed || session.View.CoreWebView2 is not { } core) continue;
-            session.Usage = rendererFrames.TryGetValue(core.FrameId, out var ids) ? ProcessSampler.Sum(sample, ids) : null;
+            session.Usage = perTab.TryGetValue(session.Id, out var ids) ? ProcessSampler.Sum(sample, ids, shares) : null;
         }
         return ProcessSampler.Sum(sample, processes);
     }
@@ -484,7 +549,7 @@ internal sealed partial class GameWorkspace
             session.Window != null,
             session.RetryAt is { } retry ? Math.Max(0, (int)Math.Ceiling((retry - now).TotalSeconds)) : null,
             (int)Math.Round(session.View.ZoomFactor * 100), session.View.CoreWebView2.IsMuted,
-            session.Activity, session.Usage))];
+            session.Activity, session.Usage, session.Playback))];
     }
 }
 
@@ -495,6 +560,8 @@ internal sealed class ProcessSampler
     private static readonly uint MemoryCounterSize = (uint)Marshal.SizeOf<ProcessMemoryCountersEx2>();
     private readonly double processorCount = Math.Max(1u, GetActiveProcessorCount(AllProcessorGroups));
     private Dictionary<int, Reading> previous = [];
+    private long previousStart;
+    private long previousFileTime;
 
     private readonly record struct Reading(long CreationTime, long CpuTicks, long Timestamp);
 
@@ -502,7 +569,8 @@ internal sealed class ProcessSampler
     {
         var measurements = new Dictionary<int, ResourceUsage>();
         var current = new Dictionary<int, Reading>();
-        var timestamp = Stopwatch.GetTimestamp();
+        var start = Stopwatch.GetTimestamp();
+        var fileTime = DateTime.UtcNow.ToFileTimeUtc();
         foreach (var id in ids)
         {
             using var process = OpenProcess(QueryLimitedInformation, false, id);
@@ -511,6 +579,7 @@ internal sealed class ProcessSampler
             double? cpu = null;
             if (GetProcessTimes(process, out long creation, out _, out long kernel, out long user))
             {
+                var timestamp = Stopwatch.GetTimestamp();
                 var reading = new Reading(creation, kernel + user, timestamp);
                 current[id] = reading;
                 if (previous.TryGetValue(id, out var prior) && prior.CreationTime == creation && timestamp > prior.Timestamp)
@@ -519,6 +588,12 @@ internal sealed class ProcessSampler
                     cpu = Math.Clamp((reading.CpuTicks - prior.CpuTicks) * 100d /
                         (elapsed * TimeSpan.TicksPerSecond * processorCount), 0, 100);
                 }
+                else if (previousStart != 0 && creation >= previousFileTime && creation <= fileTime)
+                {
+                    // A process born during this interval had zero CPU time at its start.
+                    var elapsed = Stopwatch.GetElapsedTime(previousStart, timestamp).TotalSeconds;
+                    cpu = Math.Clamp(reading.CpuTicks * 100d / (elapsed * TimeSpan.TicksPerSecond * processorCount), 0, 100);
+                }
             }
 
             long? privateBytes = K32GetProcessMemoryInfo(process, out var memory, MemoryCounterSize)
@@ -526,22 +601,28 @@ internal sealed class ProcessSampler
             measurements[id] = new(privateBytes, cpu);
         }
         previous = current;
+        previousStart = start;
+        previousFileTime = fileTime;
         return measurements;
     }
 
-    public static ResourceUsage? Sum(Dictionary<int, ResourceUsage> sample, IEnumerable<int> ids)
+    public static ResourceUsage? Sum(Dictionary<int, ResourceUsage> sample, IEnumerable<int> ids, Dictionary<int, int>? shares = null)
     {
-        long? bytes = 0;
+        double? bytes = null;
         double? cpu = null;
-        var sampled = false;
+        var shared = false;
+        var partial = false;
         foreach (var id in ids)
         {
-            if (!sample.TryGetValue(id, out var reading)) continue;
-            sampled = true;
-            bytes += reading.Bytes;
-            if (reading.Cpu is { } percent) cpu = (cpu ?? 0) + percent;
+            if (!sample.TryGetValue(id, out var reading)) { partial = true; continue; }
+            partial |= reading.Cpu is null || reading.Bytes is null;
+            var count = shares?.GetValueOrDefault(id, 1) ?? 1;
+            shared |= count > 1;
+            if (reading.Bytes is { } memory) bytes = (bytes ?? 0) + (double)memory / count;
+            if (reading.Cpu is { } percent) cpu = (cpu ?? 0) + percent / count;
         }
-        return sampled ? new(bytes, cpu) : null;
+        return bytes is null && cpu is null ? null : new(bytes is null ? null : (long)Math.Round(bytes.Value),
+            cpu is null ? null : Math.Min(100, cpu.Value), shared, partial);
     }
 
     [StructLayout(LayoutKind.Sequential)]

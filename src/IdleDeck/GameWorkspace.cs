@@ -6,7 +6,10 @@ using Microsoft.Web.WebView2.WinForms;
 namespace IdleDeck;
 
 internal sealed record GamePlacement(Guid Id, int X, int Y, int Width, int Height);
-internal sealed record GameOverlay(int X, int Y, int Width, int Height);
+internal sealed record GameOverlay(int X, int Y, int Width, int Height, int Radius)
+{
+    public Rectangle Bounds => new(X, Y, Width, Height);
+}
 internal sealed record GameLayout(GamePlacement[] Games, Guid[] Behind, GameOverlay? Overlay = null);
 
 internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Guid, CoreWebView2Profile, Task> prepareProfile) : IDisposable
@@ -20,7 +23,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
     private readonly Dictionary<(Guid Account, string Address), Form> extensionWindows = [];
     private Task<CoreWebView2Environment>? environment;
     private Rectangle? backgroundBounds;
-    private Rectangle popupBounds;
+    private GameOverlay? popup;
     private bool disposed;
 
     public event Action? StatusChanged;
@@ -67,6 +70,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
 
     private static void NavigateToStart(Session session, string url)
     {
+        session.RetriedLiveStart = false;
         if (session.StartupUrl != url)
         {
             session.RetryAt = null;
@@ -81,6 +85,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
     {
         var session = await GetSession(accountId);
         Resume(session);
+        session.RetriedLiveStart = false;
         if (ApplyStartupAddress(session, store.ActiveAccount(accountId).Url)) return;
         if (session.RetryAt.HasValue && session.LastAddress is { } address) session.View.CoreWebView2.Navigate(address.AbsoluteUri);
         else session.View.CoreWebView2.Reload();
@@ -97,11 +102,13 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
 
     public void RefreshExtensionPage(Guid id, Func<Uri, bool> appliesTo)
     {
-        if (!sessions.TryGetValue(id, out var pending) || !pending.IsCompletedSuccessfully) return;
-        var session = pending.Result;
-        if (session.LastAddress is not { } address || session.Closing || session.Outage || !appliesTo(address)) return;
-        session.ExtensionReloadPending = true;
-        ReloadForExtensionChange(session);
+        var profile = store.ProfileId(id);
+        foreach (var session in OpenSessions())
+        {
+            if (store.ProfileId(session.Id) != profile || session.LastAddress is not { } address || session.Outage || !appliesTo(address)) continue;
+            session.ExtensionReloadPending = true;
+            ReloadForExtensionChange(session);
+        }
     }
 
     private static void ReloadForExtensionChange(Session session)
@@ -162,7 +169,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         {
             session.View.CoreWebView2.Resume();
             session.Paused = false;
-            session.FrameLimiter.Refresh();
+            session.FrameLimiter?.Refresh();
             session.LastAccounted = DateTimeOffset.Now;
             PlaceSession(session.Id, session);
             StatusChanged?.Invoke();
@@ -214,7 +221,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
     public void RefreshGameFrameRate()
     {
         foreach (var session in OpenSessions())
-            if (!session.Paused && !session.Pausing) session.FrameLimiter.Refresh();
+            if (!session.Paused && !session.Pausing) session.FrameLimiter?.Refresh();
     }
 
     public void RefreshTheme()
@@ -242,9 +249,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
     public void Place(GameLayout layout)
     {
         var limit = owner.ClientRectangle;
-        popupBounds = layout.Overlay is { } overlay
-            ? Rectangle.Intersect(limit, new(overlay.X, overlay.Y, overlay.Width, overlay.Height))
-            : Rectangle.Empty;
+        popup = layout.Overlay;
         placements.Clear();
         foreach (var game in layout.Games)
         {
@@ -277,7 +282,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         var visible = session.Window is { } window
             ? window.Visible && window.WindowState != FormWindowState.Minimized
             : owner.Visible && owner.WindowState != FormWindowState.Minimized && placements.ContainsKey(session.Id);
-        session.FrameLimiter.SetForeground(visible);
+        session.FrameLimiter?.SetForeground(visible);
     }
 
     private void PlaceSession(Guid id, Session session)
@@ -287,16 +292,32 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         UpdateFramePresentation(session);
         if (session.Window is not null)
         {
-            SetPopupCutout(session, Rectangle.Empty);
+            SetPopupCutout(session, null);
             KeepSessionReady(session);
             view.TabStop = true;
             if (!view.Visible) { view.Show(); view.BringToFront(); }
             return;
         }
         var foreground = placements.TryGetValue(id, out var bounds);
-        if (session.StartupUrl is null || (!foreground && !backgroundGames.Contains(id)))
+        // Some players won't load media at all in a WebView that starts hidden.
+        // Start behind the dashboard without taking focus or creating another player.
+        if (!foreground && session.LiveWarmupStart.HasValue)
         {
+            KeepSessionReady(session);
+            view.TabStop = false;
+            SetPopupCutout(session, null);
+            view.SendToBack();
+            view.Location = Point.Empty;
+            PrepareLiveLayout(view);
+            if (!view.Visible) view.Show();
+            return;
+        }
+        // Once running, a live needs no composited surface. Never suspend its media session.
+        if (session.StartupUrl is null || (!foreground && (session.Live || !backgroundGames.Contains(id))))
+        {
+            view.TabStop = false;
             view.Hide();
+            if (session.Live) PrepareLiveLayout(view);
             return;
         }
         if (!foreground) bounds = backgroundBounds ?? view.Bounds;
@@ -313,25 +334,49 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         view.TabStop = foreground;
         var resized = view.Size != bounds.Size;
         if (view.Bounds != bounds) view.Bounds = bounds;
-        var intersection = foreground ? Rectangle.Intersect(bounds, popupBounds) : Rectangle.Empty;
-        if (intersection.Width > 0 && intersection.Height > 0)
-            intersection.Offset(-bounds.X, -bounds.Y);
-        else intersection = Rectangle.Empty;
-        SetPopupCutout(session, intersection, resized);
+        // Translate the whole menu so tile edges never become extra rounded corners.
+        var cutout = foreground && popup is { } menu && bounds.IntersectsWith(menu.Bounds)
+            ? menu with { X = menu.X - bounds.X, Y = menu.Y - bounds.Y }
+            : null;
+        SetPopupCutout(session, cutout, resized);
         if (!view.Visible) view.Show();
     }
 
-    private static void SetPopupCutout(Session session, Rectangle cutout, bool resized = false)
+    // Keep the desktop chat layout available to the balance reader even when
+    // the docked panel was too narrow to show the chat next to the video.
+    private static void PrepareLiveLayout(WebView2 view)
     {
-        if (session.PopupCutout == cutout && (cutout.IsEmpty || !resized)) return;
-        session.PopupCutout = cutout;
+        var scale = view.DeviceDpi / 96d * view.ZoomFactor;
+        var size = new Size((int)Math.Ceiling(1200 * scale), (int)Math.Ceiling(680 * scale));
+        if (view.Size != size) view.Size = size;
+    }
+
+    private static void SetPopupCutout(Session session, GameOverlay? cutout, bool resized = false)
+    {
+        if (session.PopupCutout == cutout && (cutout is null || !resized)) return;
 
         // Leave the game's viewport and renderer intact while the dashboard menu covers part of it.
-        var previous = session.View.Region;
-        var region = cutout.IsEmpty ? null : new Region(session.View.ClientRectangle);
-        region?.Exclude(cutout);
+        Region? region = null;
+        if (cutout is not null)
+        {
+            region = new Region(session.View.ClientRectangle);
+            var bounds = cutout.Bounds;
+            var radius = Math.Clamp(cutout.Radius, 0, Math.Min(bounds.Width, bounds.Height) / 2);
+            region.Exclude(Rectangle.Inflate(bounds, 0, -radius));
+
+            // Native regions use whole pixels. Sample at pixel centers and mirror each
+            // row so Windows clips the top and bottom arcs identically.
+            for (var row = 0; row < radius; row++)
+            {
+                var dy = radius - row - 0.5;
+                var inset = radius - (int)Math.Round(Math.Sqrt(radius * radius - dy * dy));
+                var width = bounds.Width - 2 * inset;
+                region.Exclude(new Rectangle(bounds.X + inset, bounds.Top + row, width, 1));
+                region.Exclude(new Rectangle(bounds.X + inset, bounds.Bottom - row - 1, width, 1));
+            }
+        }
         session.View.Region = region;
-        previous?.Dispose();
+        session.PopupCutout = cutout;
     }
 
     public async Task Close(Guid id)
@@ -339,6 +384,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         placements.Remove(id);
         backgroundGames.Remove(id);
         if (!sessions.Remove(id, out var pending)) return;
+        rendererRevision++;
         var session = await pending;
         session.Closing = true;
         AdvanceActivity(session, DateTimeOffset.Now);
@@ -349,6 +395,26 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
             session.View.Dispose();
             StatusChanged?.Invoke();
         }
+    }
+
+    public Task<string?> LivePreview(Guid id)
+    {
+        if (sessions.TryGetValue(id, out var task) && task.IsCompletedSuccessfully &&
+            task.Result is { Live: true, Ready: true, Closing: false, Paused: false, Pausing: false } session)
+            return LiveChannel.PreviewAsync(session.View.CoreWebView2, session.StartupUrl);
+        return Task.FromResult<string?>(null);
+    }
+
+    public async Task CloseLive(Guid id)
+    {
+        if (!deletingProfiles.Add(id)) throw new InvalidOperationException("A conta já está sendo excluída.");
+        try
+        {
+            foreach (var dialog in dialogs.Where(item => item.Value == id).Select(item => item.Key).ToArray())
+                dialog.Dispose();
+            await Close(id);
+        }
+        finally { deletingProfiles.Remove(id); }
     }
 
     public async Task DeleteProfile(Guid id)
@@ -396,14 +462,23 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         owner.Controls.Add(gameView);
         gameView.Enter += (_, _) =>
         {
-            if (!popupBounds.IsEmpty) GameFocused?.Invoke();
+            if (popup is not null) GameFocused?.Invoke();
         };
         try
         {
             await Initialize(gameView, id);
             await prepareProfile(id, gameView.CoreWebView2.Profile);
-            var frameLimiter = new GameFrameLimiter(gameView.CoreWebView2, () => store.GameFpsLimit);
-            await frameLimiter.InstallAsync();
+            GameFrameLimiter? frameLimiter = null;
+            if (store.State.Accounts.Any(account => account.Id == id && account.Live))
+            {
+                PrepareLiveLayout(gameView);
+                await LiveChannel.InstallAsync(gameView.CoreWebView2);
+            }
+            else
+            {
+                frameLimiter = new GameFrameLimiter(gameView.CoreWebView2, () => store.GameFpsLimit);
+                await frameLimiter.InstallAsync();
+            }
             var session = new Session(id, gameView, store.ActivityFor(id), frameLimiter);
             AttachHealth(session);
             return session;
@@ -431,7 +506,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
             try { runtime = await environment; }
             catch { environment = null; throw; }
             var profile = runtime.CreateCoreWebView2ControllerOptions();
-            profile.ProfileName = "Conta" + id.ToString("N");
+            profile.ProfileName = "Conta" + store.ProfileId(id).ToString("N");
             await view.EnsureCoreWebView2Async(runtime, profile);
             var core = view.CoreWebView2;
             core.Settings.AreHostObjectsAllowed = false;

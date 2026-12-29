@@ -3,9 +3,9 @@ using System.Text.Json;
 namespace IdleDeck;
 
 internal sealed record Account(Guid Id, string Name, string Url, string Color,
-    DateTimeOffset? LastOpened = null, bool Archived = false, int Zoom = 100, bool Muted = false, Guid? GroupId = null);
+    DateTimeOffset? LastOpened = null, bool Archived = false, int Zoom = 100, bool Muted = false, Guid? GroupId = null, bool Live = false);
 
-internal sealed record AccountGroup(Guid Id, string Name);
+internal sealed record AccountGroup(Guid Id, string Name, Guid? LiveProfileId = null, bool AutoClaim = false);
 
 internal sealed record InstalledExtension(Guid AccountId, ExtensionPackage Package, string? BoundRoot = null, bool? Enabled = null);
 
@@ -29,7 +29,7 @@ internal sealed class DeckStore
         Directory.CreateDirectory(DataPath);
         stateFile = Path.Combine(DataPath, "contas.json");
         backupFile = stateFile + ".bak";
-        State = Read();
+        State = PreserveLiveProfiles(Read());
     }
 
     public string DataPath { get; }
@@ -57,6 +57,51 @@ internal sealed class DeckStore
         Write(State with { Accounts = accounts.ToArray() });
     }
 
+    private static DeckState PreserveLiveProfiles(DeckState state)
+    {
+        // Each legacy channel already owns cookies. Never merge two old identities.
+        var groups = (state.Groups ?? []).ToList();
+        var legacy = state.Accounts.Where(a => a.Live && !groups.Any(g => g.Id == a.GroupId && g.LiveProfileId != null)).ToArray();
+        if (legacy.Length == 0) return state;
+        var accounts = state.Accounts.ToArray();
+        foreach (var account in legacy)
+        {
+            var index = groups.FindIndex(g => g.Id == account.GroupId && g.LiveProfileId == null);
+            if (index >= 0 && !accounts.Any(a => a.GroupId == account.GroupId && !a.Live))
+            {
+                groups[index] = groups[index] with { LiveProfileId = account.Id };
+                continue;
+            }
+            var prefix = "Live · " + account.Name[..Math.Min(32, account.Name.Length)];
+            var name = prefix;
+            for (var n = 2; groups.Any(g => g.Name.Equals(name, StringComparison.OrdinalIgnoreCase)); n++) name = $"{prefix} {n}";
+            var group = new AccountGroup(Guid.NewGuid(), name, account.Id);
+            groups.Add(group);
+            accounts[Array.IndexOf(accounts, account)] = account with { GroupId = group.Id };
+        }
+        return state with { Accounts = accounts, Groups = [.. groups] };
+    }
+
+    public AccountGroup? LiveGroup(Guid accountId)
+    {
+        var account = State.Accounts.FirstOrDefault(a => a.Id == accountId);
+        return account is { Live: true } ? State.Groups?.FirstOrDefault(g => g.Id == account.GroupId && g.LiveProfileId != null) : null;
+    }
+
+    public Guid ProfileId(Guid id) => LiveGroup(id)?.LiveProfileId ?? id;
+
+    public Guid AddLive(LiveChannel channel, bool muted, AccountGroup group)
+    {
+        var existing = State.Accounts.FirstOrDefault(item => item.Live && !item.Archived && item.GroupId == group.Id && item.Url == channel.Url);
+        if (existing is not null) return existing.Id;
+        var groups = State.Groups ?? [];
+        if (!groups.Any(g => g.Id == group.Id)) groups = [.. groups, group];
+        var account = new Account(Guid.NewGuid(), channel.Name, channel.Url, channel.Twitch ? "violet" : "fern",
+            Muted: muted, GroupId: group.Id, Live: true);
+        Write(State with { Accounts = [.. State.Accounts, account], Groups = groups });
+        return account.Id;
+    }
+
     public void SaveGroup(AccountGroup group)
     {
         var groups = (State.Groups ?? []).ToList();
@@ -70,8 +115,11 @@ internal sealed class DeckStore
     {
         var groups = State.Groups ?? [];
         var index = Array.FindIndex(groups, group => group.Id == id);
-        if (index < 0) throw new ArgumentException("Grupo não encontrado.");
+        if (index < 0) throw new ArgumentException("Este item não existe mais.");
         var destination = index + offset;
+        while (destination >= 0 && destination < groups.Length &&
+               groups[destination].LiveProfileId.HasValue != groups[index].LiveProfileId.HasValue)
+            destination += offset;
         if (destination < 0 || destination >= groups.Length) return;
 
         var ordered = groups.ToArray();
@@ -79,25 +127,39 @@ internal sealed class DeckStore
         Write(State with { Groups = ordered });
     }
 
-    public void DeleteGroup(Guid id) => Write(State with
+    public void DeleteGroup(Guid id)
     {
-        Groups = [.. (State.Groups ?? []).Where(group => group.Id != id)]
-    }, keepPrevious: false);
+        var profile = State.Groups?.FirstOrDefault(g => g.Id == id)?.LiveProfileId;
+        Write(State with
+        {
+            Groups = [.. (State.Groups ?? []).Where(group => group.Id != id)],
+            Extensions = [.. (State.Extensions ?? []).Where(item => item.AccountId != profile)]
+        }, keepPrevious: false);
+    }
 
-    public ExtensionPackage? Package(Guid accountId, string extensionId) => State.Extensions?
-        .FirstOrDefault(item => item.AccountId == accountId && item.Package.Id == extensionId)?.Package;
+    public ExtensionPackage? Package(Guid accountId, string extensionId)
+    {
+        var profile = ProfileId(accountId);
+        return State.Extensions?.FirstOrDefault(item => item.AccountId == profile && item.Package.Id == extensionId)?.Package;
+    }
 
-    public InstalledExtension[] Packages(Guid accountId) => [.. (State.Extensions ?? []).Where(item => item.AccountId == accountId)];
+    public InstalledExtension[] Packages(Guid accountId)
+    {
+        var profile = ProfileId(accountId);
+        return [.. (State.Extensions ?? []).Where(item => item.AccountId == profile)];
+    }
 
     public void SavePackage(Guid accountId, ExtensionPackage package, bool enabled)
     {
+        accountId = ProfileId(accountId);
         var others = (State.Extensions ?? []).Where(item => item.AccountId != accountId || item.Package.Id != package.Id);
         Write(State with { Extensions = [.. others, new(accountId, package, DataPath, enabled)] });
     }
 
     public void RemovePackage(Guid accountId, string extensionId)
     {
-        Write(State with { Extensions = [.. (State.Extensions ?? []).Where(item => item.AccountId != accountId || item.Package.Id != extensionId)] });
+        var profile = ProfileId(accountId);
+        Write(State with { Extensions = [.. (State.Extensions ?? []).Where(item => item.AccountId != profile || item.Package.Id != extensionId)] });
     }
 
     public AccountActivity ActivityFor(Guid id)
@@ -117,7 +179,7 @@ internal sealed class DeckStore
     public void DeleteAccount(Guid id) => Write(State with
     {
         Accounts = [.. State.Accounts.Where(account => account.Id != id)],
-        Extensions = [.. (State.Extensions ?? []).Where(item => item.AccountId != id)],
+        Extensions = [.. (State.Extensions ?? []).Where(item => item.AccountId != id || LiveGroup(id) != null)],
         Activity = [.. (State.Activity ?? []).Where(item => item.AccountId != id)]
     }, keepPrevious: false);
 

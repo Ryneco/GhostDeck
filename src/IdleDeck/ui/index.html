@@ -15,12 +15,19 @@
       <aside class="rail library" id="library" aria-labelledby="library-heading">
         <header class="rail-heading">
           <div class="rail-title">
-            <span class="icon i-library" aria-hidden="true"></span>
-            <h2 id="library-heading">Biblioteca</h2>
-            <span id="account-count" class="count" aria-label="Total de contas">0</span>
+            <img src="ghostdeck-symbol.png" alt="" width="24" height="24" draggable="false">
+            <h2 id="library-heading">GhostDeck</h2>
           </div>
-          <button class="button button-icon" type="button" data-action="toggleLibrary" aria-controls="group-rail" aria-label="Recolher biblioteca" title="Recolher biblioteca"><span class="icon i-collapse-library" aria-hidden="true"></span></button>
+          <button class="button button-icon library-collapse" type="button" data-action="toggleLibrary" aria-controls="group-rail" aria-label="Recolher biblioteca">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M12.5 4.5 7 10l5.5 5.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
         </header>
+        <nav class="library-sections" aria-label="Biblioteca">
+          <button class="button button-quiet" type="button" data-action="selectSection" data-section="games" aria-pressed="true"><span class="icon i-games" aria-hidden="true"></span>Jogos</button>
+          <button class="button button-quiet" type="button" data-action="selectSection" data-section="lives" aria-pressed="false"><span class="icon i-live" aria-hidden="true"></span>Lives</button>
+        </nav>
         <button type="button" class="button button-secondary library-add" data-action="addGroup"><span class="icon i-plus" aria-hidden="true"></span>Novo grupo</button>
         <p id="library-empty" class="rail-note" hidden>Crie um grupo para organizar suas contas.</p>
         <div id="account-list" class="account-list"></div>
@@ -33,6 +40,8 @@
       </aside>
       <nav class="rail group-rail" id="group-rail" aria-label="Atalhos de grupos" hidden>
         <button class="button button-icon group-rail-toggle" type="button" data-action="toggleLibrary" aria-controls="library" aria-label="Expandir biblioteca" title="Expandir biblioteca"><img src="ghostdeck-symbol.png" alt="" width="24" height="24" draggable="false"></button>
+        <button class="button button-icon" type="button" data-action="selectSection" data-section="games" title="Jogos" aria-label="Jogos" aria-pressed="true"><span class="icon i-games" aria-hidden="true"></span></button>
+        <button class="button button-icon" type="button" data-action="selectSection" data-section="lives" title="Lives" aria-label="Lives" aria-pressed="false"><span class="icon i-live" aria-hidden="true"></span></button>
         <div id="group-shortcuts" class="group-shortcuts"></div>
         <button class="button button-icon group-rail-add" type="button" data-action="addGroup" aria-label="Novo grupo" title="Novo grupo"><span class="icon i-plus" aria-hidden="true"></span></button>
         <div class="group-rail-tools">
@@ -46,6 +55,7 @@
     <main id="workspace-page" class="workspace" aria-label="Área de jogos">
       <div class="desk-header">
         <div class="view-modes" role="group" aria-label="Organização dos jogos">
+          <button type="button" class="button button-icon mode-button" data-action="ecoMode" aria-pressed="false" aria-label="Modo econômico" title="Modo econômico" hidden><span class="icon i-eco" aria-hidden="true"></span></button>
           <button type="button" class="button button-icon mode-button" data-action="singleMode" aria-pressed="true" aria-label="Um jogo por vez" title="Um jogo por vez"><span class="icon i-single" aria-hidden="true"></span></button>
           <button type="button" class="button button-icon mode-button" data-action="gridMode" aria-pressed="false" aria-label="Mostrar jogos em grade" title="Mostrar jogos em grade"><span class="icon i-grid" aria-hidden="true"></span></button>
         </div>
@@ -77,7 +87,28 @@
           </div>
         </div>
       </div>
+      <div id="live-login-notices" role="status" aria-live="polite" hidden></div>
       <div class="stage-wrap">
+        <section id="live-board" aria-labelledby="live-board-title" hidden>
+          <header>
+            <h2 id="live-board-title"></h2>
+            <label class="claim-option" title="Coletar baús da Twitch neste perfil" hidden>
+              <span>Baús da Twitch</span>
+              <span class="switch-control">
+                <input id="live-claim" type="checkbox" role="switch" aria-label="Coletar baús da Twitch neste perfil">
+                <span class="switch-track" aria-hidden="true"></span>
+              </span>
+            </label>
+          </header>
+          <p id="live-board-error" class="inline-error" hidden role="alert"></p>
+          <div class="live-grid">
+            <div id="live-rows"></div>
+            <button type="button" id="live-add" data-action="lives" aria-haspopup="dialog" aria-controls="live-dialog" title="Adicionar live" aria-label="Adicionar live">
+              <span class="icon i-plus" aria-hidden="true"></span>
+            </button>
+          </div>
+          <div id="live-options" popover="auto"></div>
+        </section>
         <div class="game-stage" id="game-stage" hidden></div>
         <div class="desk-empty" id="empty-accounts">
           <div class="empty-cover" aria-hidden="true"></div>
@@ -101,6 +132,12 @@
         <div id="account-details" hidden>
           <div class="detail-profile" id="detail-profile"><span class="detail-avatar" id="detail-avatar" aria-hidden="true"></span><div class="detail-identity"><h3 id="detail-name"></h3><p class="detail-host" id="detail-host"></p></div></div>
           <div class="detail-status"><span class="status-dot" aria-hidden="true"></span><span id="detail-status"></span></div>
+          <div class="live-summary" id="live-summary" hidden>
+            <div><strong id="live-platform"></strong><output id="live-resolution"></output></div>
+            <p id="live-playback"></p>
+            <div><span>Pontos do canal</span><output id="live-points"></output></div>
+            <button type="button" class="button button-secondary" data-action="ecoMode"><span class="icon i-eco" aria-hidden="true"></span>Modo econômico</button>
+          </div>
           <div class="detail-controls">
             <button type="button" class="button button-secondary" id="detail-reload" data-action="gameReload" hidden><span class="icon i-refresh" aria-hidden="true"></span><span class="detail-action-label">Recarregar</span></button>
             <button type="button" class="button button-secondary" id="detail-home" data-action="gameHome" hidden><span class="icon i-home" aria-hidden="true"></span><span class="detail-action-label">Início</span></button>
@@ -132,7 +169,7 @@
   <footer class="statusbar">
     <div class="status-left">
       <span id="app-version" title="Versão do GhostDeck" hidden></span>
-      <span id="session-count">0 contas abertas</span>
+      <span id="session-count"></span>
     </div>
     <div class="status-right">
       <span id="total-usage" title="RAM privada residente e CPU do GhostDeck e do navegador integrado, incluindo os jogos">RAM — · CPU —</span>
@@ -149,6 +186,38 @@
     <div id="group-menu-pages" class="group-menu-pages"></div>
     <p class="group-menu-empty" id="group-menu-empty" hidden>Nenhuma conta neste grupo.</p>
   </section>
+
+  <dialog id="live-dialog" class="dialog" aria-labelledby="live-heading" closedby="any">
+    <form id="live-form">
+      <header class="dialog-heading">
+        <div><h2 id="live-heading">Lives</h2><p>Entre na sua conta no canal para ganhar pontos enquanto assiste.</p></div>
+        <button type="button" class="button button-icon" data-action="close" aria-label="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
+      </header>
+      <div class="dialog-body">
+        <label class="field"><span>Perfil</span><select name="profile" id="live-profile"></select></label>
+        <label class="field" id="live-profile-field"><span>Nome do perfil</span><input id="live-profile-name" name="profileName" maxlength="48" required autocomplete="off"></label>
+        <p class="live-help">Os canais do mesmo perfil compartilham um login por plataforma.</p>
+        <div id="live-list" aria-label="Canais salvos"></div>
+        <div class="live-services" role="radiogroup" aria-label="Plataforma">
+          <label><input class="sr-only" type="radio" name="platform" value="twitch" checked><span>Twitch</span></label>
+          <label><input class="sr-only" type="radio" name="platform" value="kick"><span>Kick</span></label>
+        </div>
+        <label class="field"><span>Nome ou link do canal</span>
+          <input id="live-channel" name="channel" required maxlength="2048" autocomplete="off" spellcheck="false" placeholder="twitch.tv/..." autofocus>
+        </label>
+        <div class="live-preferences">
+          <div><strong>Menor resolução disponível</strong><p>A qualidade se ajusta às opções de vídeo do canal.</p></div>
+          <label><input id="live-muted" type="checkbox" checked><span>Silenciar a aba</span></label>
+          <p>O áudio continua ligado no player. Use o alto-falante da aba para ouvir.</p>
+        </div>
+        <div class="inline-error" id="live-error" role="alert" hidden></div>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="button button-quiet" data-action="close">Cancelar</button>
+        <button type="submit" class="button button-primary" id="open-live"><span class="icon i-play" aria-hidden="true"></span>Abrir live</button>
+      </footer>
+    </form>
+  </dialog>
 
   <dialog id="settings-dialog" class="dialog settings-dialog" aria-labelledby="settings-heading" closedby="any">
     <header class="dialog-heading">
@@ -205,9 +274,9 @@
           <label id="startup-label" for="startup-toggle">Iniciar com o Windows</label>
           <p id="startup-description">Abre o GhostDeck ao entrar na sua conta do Windows.</p>
         </div>
-        <div class="startup-switch">
+        <div class="switch-control">
           <input id="startup-toggle" type="checkbox" role="switch" aria-describedby="startup-description startup-message" disabled>
-          <span class="startup-track" aria-hidden="true"></span>
+          <span class="switch-track" aria-hidden="true"></span>
         </div>
       </div>
       <p class="startup-message" id="startup-message" role="status" hidden></p>
@@ -301,7 +370,7 @@
   <dialog id="account-dialog" class="dialog" aria-labelledby="account-dialog-title" closedby="any">
     <form id="account-form">
       <div class="dialog-heading">
-        <div><h2 id="account-dialog-title">Nova conta</h2><p>O perfil guarda os logins e as extensões desta conta.</p></div>
+        <div><h2 id="account-dialog-title">Nova conta</h2><p>Cada conta guarda seus próprios logins e extensões.</p></div>
         <button type="button" class="button button-icon" data-action="close" aria-label="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
       </div>
       <div class="dialog-body">
@@ -309,7 +378,7 @@
         <label class="field"><span>Endereço do jogo</span><input name="url" id="account-url" type="text" inputmode="url" required maxlength="2048" placeholder="https://endereco-do-jogo.com" autocomplete="off" spellcheck="false"></label>
         <label class="field" id="account-group-field"><span>Grupo</span><select name="groupId" id="account-group"></select></label>
         <fieldset class="color-field">
-          <legend>Cor do perfil</legend>
+          <legend>Cor da conta</legend>
           <div class="colors">
             <label class="swatch"><input type="radio" name="color" value="ember" checked><span class="tone-ember" title="Coral" aria-hidden="true"></span><span class="sr-only">Coral</span></label>
             <label class="swatch"><input type="radio" name="color" value="violet"><span class="tone-violet" title="Violeta" aria-hidden="true"></span><span class="sr-only">Violeta</span></label>
@@ -339,7 +408,7 @@
 
   <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-dialog-title" closedby="any">
     <div class="dialog-heading">
-      <div><h2 id="confirm-dialog-title">Arquivar conta?</h2><p>Você poderá restaurar a conta com seu perfil e suas extensões.</p></div>
+      <div><h2 id="confirm-dialog-title">Arquivar conta?</h2><p>Você poderá restaurar a conta com seus logins e extensões.</p></div>
     </div>
     <div class="dialog-footer">
       <button class="button button-secondary" data-action="close" type="button" autofocus>Cancelar</button>

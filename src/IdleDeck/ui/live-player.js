@@ -1,0 +1,210 @@
+(function installLivePlayer() {
+  "use strict";
+  if (window !== window.top || location.protocol !== "https:" || location.port) return;
+  const twitch = ["www.twitch.tv", "twitch.tv", "m.twitch.tv"].includes(location.hostname);
+  if (!twitch && !["kick.com", "www.kick.com"].includes(location.hostname)) return;
+
+  const settings = twitch ? '[data-a-target="player-settings-button"]'
+    : '.z-controls button[aria-haspopup="menu"], [data-testid="player-settings-button"]';
+  const quality = '[data-a-target="player-settings-menu-item-quality"]';
+  const options = twitch ? '[data-a-target="player-settings-submenu-quality-option"]'
+    : '[role="menuitemradio"], [role="radio"]';
+  const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+  let current;
+  let selecting = false;
+
+  function videoState(video) {
+    if (!video) {
+      // Twitch can finish navigation with just its initial loading shell.
+      if (twitch && document.readyState === "complete" && document.querySelector("#root .shell-loader") &&
+          !document.querySelector('video, form, input, [role="dialog"], [contenteditable="true"]') &&
+          !document.body.innerText.trim()) return "shell";
+      return "missing";
+    }
+    if (video.error) return "error";
+    if (video.ended) return "ended";
+    if (video.readyState < 2 || !video.videoHeight) return "buffering";
+    return video.paused ? "paused" : "playing";
+  }
+
+  function channelVideo() {
+    if (!/^\/[a-z0-9_-]+\/?$/i.test(location.pathname)) return null;
+    const videos = document.querySelectorAll(twitch
+      ? '[data-a-target="video-player"] video, .video-player video, .video-ref video, [data-test-selector="video-player__video-layout"] video'
+      : 'video#video-player, #video-player video, [data-testid="video-player"] video');
+    if (videos.length < 2) return videos[0] ?? null;
+    // Players can retain the previous video while switching feeds or resolutions.
+    let best = null;
+    let bestScore = -1;
+    for (const video of videos) {
+      const state = videoState(video);
+      const score = (state === "playing" ? 12 : state === "paused" ? 8 : state === "buffering" ? 4 : 0)
+        + (video.getClientRects().length ? 2 : 0) + (video === current?.video ? 1 : 0);
+      if (score > bestScore) { best = video; bestScore = score; }
+    }
+    return best;
+  }
+
+  function lowestOption(menu) {
+    let best = null;
+    for (const row of menu.querySelectorAll(options)) {
+      const label = row.textContent.trim() || row.getAttribute("aria-label") || row.labels?.[0]?.textContent.trim() || "";
+      const match = /^(\d{2,4})\s*p\s*(\d{2,3})?/i.exec(label);
+      if (!match) continue;
+      const height = Number(match[1]);
+      const fps = Number(match[2] || 30);
+      if (height && (!best || height < best.height || (height === best.height && fps < best.fps)))
+        best = { height, fps, control: row.querySelector('input[type="radio"]') ?? row };
+    }
+    return best;
+  }
+
+  async function waitFor(read) {
+    for (let i = 0; i < 10; i++) {
+      const result = read();
+      if (result) return result;
+      await delay(50);
+    }
+  }
+
+  // Only operate menus opened here. Leave a viewer's open controls alone.
+  async function chooseQuality(state) {
+    const button = document.querySelector(settings);
+    if (!button || button.getAttribute("aria-expanded") === "true" ||
+        document.activeElement?.matches('input, textarea, [contenteditable="true"]') ||
+        document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"][data-state="open"], [data-a-target="player-settings-menu"]')) return;
+    let menu;
+    try {
+      if (twitch) {
+        button.click();
+        const entry = await waitFor(() => document.querySelector(quality));
+        if (!entry || current !== state) return;
+        entry.click();
+        menu = document;
+      } else {
+        // The Kick dropdown opens on pointerdown and renders outside the player.
+        button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+        if (button.getAttribute("aria-expanded") !== "true") button.click();
+        menu = await waitFor(() => document.getElementById(button.getAttribute("aria-controls") ?? "") ??
+          document.querySelector('[data-radix-menu-content][data-state="open"]'));
+        if (!menu) return;
+        const entry = [...menu.querySelectorAll('[role="menuitem"]')].find(item =>
+          /^(quality|qualidade|calidad)\b/i.test(item.textContent.trim()));
+        if (entry && !lowestOption(menu)) entry.click();
+      }
+      const choice = await waitFor(() => lowestOption(menu));
+      if (!choice || current !== state || state.video !== channelVideo()) return;
+      const { control, height } = choice;
+      if (!control.checked && control.getAttribute("aria-checked") !== "true") control.click();
+      state.target = height;
+    } finally {
+      if (twitch && document.querySelector(quality + ', ' + options + ', [data-a-target="player-settings-menu"]'))
+        button.click();
+      if (!twitch && menu?.isConnected && button.getAttribute("aria-expanded") === "true")
+        menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    }
+  }
+
+  async function update() {
+    const video = channelVideo();
+    if (!video || video.ended || video.error) { current = null; return; }
+    if (current?.video !== video || current.src !== video.currentSrc || current.path !== location.pathname) {
+      current = { video, src: video.currentSrc, path: location.pathname, target: 0, next: 0, attempts: 0, started: false };
+    }
+    if (video.readyState < 1 || !video.videoHeight) return;
+    const state = current;
+    // Mute belongs to the WebView tab. Some players reset these when changing renditions.
+    if (video.muted) video.muted = false;
+    if (!video.volume) video.volume = 0.5;
+    if (!state.started) {
+      state.started = true;
+      if (video.paused) video.play().catch(() => { /* The site may require a click. */ });
+    }
+    if (selecting || Date.now() < state.next ||
+        (state.target && video.videoHeight === state.target)) return;
+    selecting = true;
+    try {
+      await chooseQuality(state);
+    } finally {
+      selecting = false;
+      state.next = Date.now() + (state.target ? 8000 : Math.min(60000, 2000 * 2 ** state.attempts++));
+    }
+  }
+
+  // A page can briefly render signed-out controls before it restores the session.
+  // Only inspect the site's own controls. A missing balance says nothing about login.
+  let sawLogin = false;
+  function signedIn() {
+    const visible = selector => document.querySelector(selector)?.checkVisibility({
+      opacityProperty: true, visibilityProperty: true
+    });
+    const login = visible(twitch
+      ? '[data-a-target="login-button"], [data-test-selector="anon-user-menu__login-button"]'
+      : '[data-testid="login"], [data-testid="login-button"]');
+    const confirmed = sawLogin && login;
+    sawLogin = !!login;
+    if (login) return confirmed ? false : null;
+    const account = visible(twitch
+      ? '[data-a-target="user-menu-toggle"] img, [data-a-target="user-menu-toggle"] .tw-avatar'
+      : 'header [data-testid="user-menu"], header [data-testid="user-avatar"], header [data-testid="profile-menu"]');
+    return account ? true : null;
+  }
+
+  function balance() {
+    const label = document.querySelector(twitch ?
+      '[data-test-selector="copo-balance-string"], [data-test-selector="community-points-summary"] [data-a-target="balance-string"]' :
+      '[data-testid="channel-points-button"], [data-testid="channel-points-balance"]');
+    if (!label) return null;
+    // Preserve platform abbreviations and locale. Never turn an unavailable balance into zero.
+    for (const value of [label.title, label.getAttribute("aria-label"), label.textContent]) {
+      const amount = value?.trim().match(/^(\d[\d.,\s]*(?:k|m|b|mil|mi|mn|mio|milhões)?)\s*(?:points?|pontos?|puntos?)?$/iu);
+      if (amount && amount[1].length <= 24) return amount[1].trim();
+    }
+    return null;
+  }
+
+  let lastClaim = 0;
+  let claimedButton = null;
+  function bonusAvailable(collect) {
+    if (!twitch) return false;
+    const button = document.querySelector('.claimable-bonus button, button.claimable-bonus, [data-test-selector="claimable-bonus"] button, .claimable-bonus__icon')?.closest("button");
+    if (!button) { claimedButton = null; return false; }
+    if (button.disabled || button.getAttribute("aria-disabled") === "true" || !button.getClientRects().length) return false;
+    if (collect && claimedButton !== button && Date.now() - lastClaim > 30000) {
+      claimedButton = button;
+      lastClaim = Date.now();
+      button.click();
+    }
+    return true;
+  }
+
+  // Only copy the video frame. Never include chat, sign-in forms or the rest of the page.
+  window[Symbol.for("GhostDeck.livePreview")] = (channel) => {
+    if (location.pathname.replace(/\/$/, "").toLowerCase() !== channel) return null;
+    const video = channelVideo();
+    if (!video?.videoWidth || video.paused || video.ended || video.readyState < 2) return null;
+    try {
+      const canvas = document.createElement("canvas");
+      const scale = Math.min(1, 400 / video.videoWidth, 225 / video.videoHeight);
+      canvas.width = Math.round(video.videoWidth * scale);
+      canvas.height = Math.round(video.videoHeight * scale);
+      canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/jpeg", .68);
+    } catch { return null; }
+  };
+
+  window[Symbol.for("GhostDeck.liveStatus")] = ({ channel, autoClaim } = {}) => {
+    if (channel && location.pathname.replace(/\/$/, "").toLowerCase() !== channel) return null;
+    refresh();
+    const video = channelVideo();
+    const state = videoState(video);
+    const playing = state === "playing";
+    return { state, signedIn: signedIn(), height: video?.videoHeight ?? 0, target: current?.target ?? 0,
+      playing, audio: !!video && !video.muted && video.volume > 0,
+      points: balance(), bonus: bonusAvailable(playing && autoClaim === true) };
+  };
+  const refresh = () => { void update().catch(() => { /* Retry when controls are ready. */ }); };
+  document.addEventListener("loadedmetadata", refresh, true);
+  document.addEventListener("playing", refresh, true);
+  // The native status tick already updates the player, including hidden WebViews.
+})();

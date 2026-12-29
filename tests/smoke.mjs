@@ -256,6 +256,111 @@ async function add(name, url, groupId) {
 
 const log = (message) => console.log(`PASS ${message}`);
 try {
+  if (process.argv.includes("--counts")) {
+    process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP *.twitch.tv ~NOTFOUND, MAP kick.com ~NOTFOUND"';
+    const checkCounts = (text) => until(() => client.evaluate(`document.querySelector("#session-count").textContent === ${JSON.stringify(text)}`), text);
+    await start();
+    await checkCounts("0 jogos abertos · 0 lives abertas");
+    await add("Artemis", `${base}?account=alpha`);
+    await checkCounts("1 jogo aberto · 0 lives abertas");
+    await click("#library [data-section=lives]");
+    for (const channel of ["ghostdeck_test", "kick.com/ghostdeck-test"]) {
+      await click("#live-add");
+      await value("#live-channel", channel);
+      await click("#open-live");
+      await until(() => client.evaluate("!document.querySelector('#live-dialog').open"), "channel saved");
+      await checkCounts(channel.includes("/") ? "1 jogo aberto · 2 lives abertas" : "1 jogo aberto · 1 live aberta");
+    }
+    await click("#library [data-section=games]");
+    await checkCounts("1 jogo aberto · 2 lives abertas");
+    await add("Orion", `${base}?account=beta`);
+    await checkCounts("2 jogos abertos · 2 lives abertas");
+    await click(".desk-tab.active [data-action=deleteAccount]");
+    await until(() => client.evaluate("document.querySelector('#confirm-action-dialog').open"), "delete test game");
+    await click("#perform-confirmed");
+    await checkCounts("1 jogo aberto · 2 lives abertas");
+    await stop();
+    await start();
+    await checkCounts("1 jogo aberto · 2 lives abertas");
+    await selectLanguage("en-US");
+    await checkCounts("1 open game · 2 open streams");
+    await selectLanguage("es-ES");
+    await checkCounts("1 juego abierto · 2 directos abiertos");
+    log("game and stream counts across sections, removal, restart and language changes");
+    for (const [lang, group, profile, profileName] of [
+      ["pt-BR", "Novo grupo", "Novo perfil", "Nome do perfil"],
+      ["en-US", "New group", "New profile", "Profile name"],
+      ["es-ES", "Nuevo grupo", "Nuevo perfil", "Nombre del perfil"]
+    ]) {
+      await selectLanguage(lang);
+      for (const [section, label] of [["games", group], ["lives", profile]]) {
+        await click(`#library [data-section=${section}]`);
+        assert.deepEqual(await client.evaluate(`[document.querySelector('.library-add').textContent.trim(),
+          document.querySelector('.group-rail-add').title, document.querySelector('.group-rail-add').getAttribute('aria-label')]`),
+          [label, label, label]);
+        await click("#library .library-add");
+        await until(() => client.evaluate("document.querySelector('#group-dialog').open"), "creation dialog");
+        assert.equal(await client.evaluate("document.querySelector('#group-dialog-title').textContent"), label);
+        await click("#group-dialog [data-action=close]");
+      }
+      await click("#live-add");
+      await until(() => client.evaluate("document.querySelector('#live-dialog').open"), "channel dialog");
+      assert.equal(await client.evaluate("document.querySelector('#live-profile option:last-child').textContent"), profile);
+      assert.equal(await client.evaluate("document.querySelector('#live-profile-name').previousElementSibling.textContent"), profileName);
+      await click("#live-dialog [data-action=close]");
+    }
+    log("localized group and profile labels on both rails and creation dialogs");
+    await selectLanguage("pt-BR");
+    await click("#library [data-section=games]");
+    const group = await addGroup("Exploração");
+    await click("#library .library-add");
+    await value("#group-name", group.name);
+    await click("#save-group");
+    await until(() => client.evaluate("!document.querySelector('#group-error').hidden"), "duplicate group rejected");
+    assert.equal(await client.evaluate("document.querySelector('#group-error').textContent"), "Escolha um nome diferente para o grupo.");
+    await click("#group-dialog [data-action=close]");
+    await click(`[data-action=editGroup][data-id="${group.id}"]`);
+    assert.deepEqual(await client.evaluate(`["#group-dialog-title", "#delete-group", "#group-order legend"].map(selector => document.querySelector(selector).textContent)`),
+      ["Editar grupo", "Excluir grupo", "Posição do grupo"]);
+    await click("#delete-group");
+    await until(() => client.evaluate("document.querySelector('#confirm-action-dialog').open"), "confirm group deletion");
+    assert.equal(await client.evaluate("document.querySelector('#confirm-action-title').textContent"), `Excluir o grupo ${group.name}?`);
+    await click("#perform-confirmed");
+    await until(() => client.evaluate("!document.querySelector('#group-dialog').open && !document.querySelector('#confirm-action-dialog').open"), "group removed");
+    log("game group validation, editing and deletion labels");
+  } else if (process.argv.includes("--lives")) {
+    // Keep the test profiles offline until the local player fixtures are installed.
+    process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP *.twitch.tv ~NOTFOUND, MAP kick.com ~NOTFOUND"';
+    await start();
+    const { testLives } = await import("./live-streams.mjs");
+    await testLives({ client, click, value, until, deck, screenshot, findTarget, DebugPage });
+    await stop();
+    await start();
+    await until(() => client.evaluate("document.querySelectorAll('.desk-tab [data-action=gameMute]').length === 2"), "restore live tabs");
+    assert.deepEqual((await deck("state")).accounts.map(account => account.muted), [true, false]);
+    log("saved live channels and independent tab audio after restart");
+    const legacyState = await deck("state");
+    await stop();
+    await useExecutable("legacy-live-profiles");
+    await mkdir(data);
+    const { accounts, groups } = legacyState;
+    await writeFile(join(data, "contas.json"), JSON.stringify({ accounts, groups: [{ id: groups[0].id, name: "Lives" }] }));
+    await start();
+    const migrated = await deck("state");
+    assert.equal(migrated.groups.length, 2);
+    for (const account of migrated.accounts) {
+      const profile = migrated.groups.find(group => group.id === account.groupId);
+      assert.equal(profile.liveProfileId, account.id);
+    }
+    log("legacy logins keep their original WebView2 profile IDs in separate profiles");
+  } else await testWorkspace();
+} finally {
+  await stop();
+  game.closeAllConnections();
+  game.close();
+}
+
+async function testWorkspace() {
   if (process.env.GHOSTDECK_TEST_PREVIOUS) {
     const primary = { executable, data };
     await useExecutable("rename");
@@ -283,6 +388,17 @@ try {
   await start();
   assert.equal(await client.evaluate("document.documentElement.lang"), "pt-BR");
   assert.equal(await client.evaluate("document.title"), "GhostDeck");
+  assert.equal(await client.evaluate("document.querySelector('#library-heading').textContent"), "GhostDeck");
+  assert.equal(await client.evaluate("document.querySelector('#library .rail-title').childElementCount"), 2);
+  assert.ok(await client.evaluate(`(() => {
+    const collapse = document.querySelector("#library [data-action=toggleLibrary]");
+    return collapse.getAttribute("aria-label") === "Recolher biblioteca" && !collapse.hasAttribute("title")
+      && collapse.getBoundingClientRect().width >= 30 && collapse.getBoundingClientRect().height >= 30;
+  })()`));
+  await until(() => client.evaluate(`(() => {
+    const logo = document.querySelector("#library .rail-title img");
+    return logo.naturalWidth > 0 && logo.src === document.querySelector(".group-rail-toggle img").src;
+  })()`), "same GhostDeck symbol on both rails");
   assert.equal(await client.evaluate("document.querySelector('.topbar')"), null);
   assert.ok(await client.evaluate("document.querySelector('.desk-header').getBoundingClientRect().top < 18"));
   await until(() => client.evaluate("document.querySelector('.empty-icon').naturalWidth > 0"), "embedded mascot image loaded");
@@ -326,7 +442,7 @@ try {
   assert.equal(await client.evaluate("document.querySelector('#group-name').value"), "Farm");
   await value("#group-name", "Farm diário");
   await click("#save-group");
-  await until(() => client.evaluate("document.querySelector('.group-title[aria-current=true]').textContent.trim() === 'Farm diário'"), "renamed group shown in the library");
+  await until(() => client.evaluate("document.querySelector('.group-title[aria-current=true] .account-group-name').textContent === 'Farm diário'"), "renamed group shown in the library");
   await click('[data-action=editGroup][data-id="' + farming.id + '"]');
   await until(() => client.evaluate("document.querySelector('#group-dialog').open"), "group order controls open");
   const up = '#group-order [data-direction="up"]';
@@ -349,12 +465,28 @@ try {
   assert.deepEqual(await tabs(), [beta.id]);
   assert.equal(await client.evaluate("JSON.parse(localStorage.getItem(layoutKey)).library"), false);
   const visibleGame = await client.evaluate("gamePlacement()");
-  await click(`#group-shortcuts [data-group-id="${exploration.id}"]`);
+  const groupShortcut = `#group-shortcuts [data-group-id="${exploration.id}"]`;
+  await click(groupShortcut);
   assert.ok(await client.evaluate(`document.querySelector("#group-menu").matches(":popover-open") && !document.querySelector("#group-rail").hidden`));
   assert.equal(await client.evaluate(`document.querySelector(".group-page-name").textContent`), "Artemis Prime");
   assert.deepEqual(await tabs(), [beta.id]);
   assert.deepEqual(await client.evaluate("gamePlacement()"), visibleGame);
   await until(() => client.evaluate("Boolean(JSON.parse(sentPlacement).overlay)"), "menu placement above native game");
+  assert.ok(await client.evaluate(`JSON.parse(sentPlacement).overlay.radius > 0 &&
+    JSON.parse(sentPlacement).overlay.radius === Math.round(parseFloat(getComputedStyle(document.querySelector("#group-menu")).borderTopRightRadius) * devicePixelRatio)`));
+  const heading = await client.evaluate(`document.querySelector("#group-menu-title").getBoundingClientRect().toJSON()`);
+  await clickAt(heading.x + 2, heading.y + 2);
+  assert.ok(await client.evaluate('document.querySelector("#group-menu").matches(":popover-open")'));
+  const menuClosed = () => client.evaluate(`!document.querySelector("#group-menu").matches(":popover-open") &&
+    !document.querySelector('.group-shortcut[aria-expanded="true"]') && !JSON.parse(sentPlacement).overlay`);
+  await clickAt(2, 2);
+  await until(menuClosed, "outside click closes the group menu and clears the game cutout");
+  await click(groupShortcut);
+  await until(() => client.evaluate("Boolean(JSON.parse(sentPlacement).overlay)"), "reopen menu over game");
+  await client.evaluate('window.dispatchEvent(new Event("blur"))');
+  await until(menuClosed, "leaving the dashboard closes the group menu");
+  assert.deepEqual(await client.evaluate("gamePlacement()"), visibleGame);
+  await click(groupShortcut);
   await click(`.group-page[data-id="${alpha.id}"]`);
   assert.deepEqual(await tabs(), [alpha.id]);
   assert.ok(await client.evaluate(`!document.querySelector("#group-menu").matches(":popover-open") && !document.querySelector("#group-rail").hidden`));
@@ -531,7 +663,8 @@ try {
   await until(() => client.evaluate("gamePlacement().length === 1"), "game restored after modal");
   assert.equal(await alphaPage.evaluate("window.preservedGameState"), "running");
   await selectLanguage("en-US");
-  assert.equal(await client.evaluate("document.querySelector('#library-heading').textContent"), "Library");
+  assert.equal(await client.evaluate("document.querySelector('#library-heading').textContent"), "GhostDeck");
+  assert.equal(await client.evaluate("document.querySelector('.library-sections').getAttribute('aria-label')"), "Library");
   assert.equal(await client.evaluate("document.querySelector('#details-heading').textContent"), "Account details");
   assert.equal(await client.evaluate("document.querySelector('#detail-status').textContent"), "Tab open");
   assert.equal(await client.evaluate("document.querySelector('.top-tools [data-action=toggleDetails]').title"), "Toggle account details");
@@ -571,7 +704,7 @@ try {
   await click("#detail-detach");
   await until(() => client.evaluate("gamePlacement().length === 1"), "WebView attached again");
   assert.equal(await alphaPage.evaluate("window.preservedGameState"), "running");
-  await until(() => client.evaluate("/MB/.test(document.querySelector('#tab-ram').textContent) && /%/.test(document.querySelector('#tab-cpu').textContent)"), "RAM and CPU from real processes", 22000);
+  await until(() => client.evaluate("/MiB/.test(document.querySelector('#tab-ram').textContent) && /%/.test(document.querySelector('#tab-cpu').textContent)"), "RAM and CPU from real processes", 22000);
   await screenshot("detalhes.png");
   alphaPage.socket.close();
   await click("[data-action=gameReload]");
@@ -897,8 +1030,4 @@ try {
     otherPage.socket.close();
     log("Rotom Sniper connects to the signed-out game on install and enable and leaves unrelated pages loaded");
   }
-} finally {
-  await stop();
-  game.closeAllConnections();
-  game.close();
 }

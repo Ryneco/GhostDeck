@@ -53,7 +53,7 @@ let dragFrame = 0;
 let ignoreTabClickUntil = 0;
 const resourceHistory = new Map();
 const paintedCharts = new WeakMap();
-let countFormat = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 });
+let countFormat = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 });
 const openGames = new Set();
 const favicons = new Map();
 const startingGames = new Map();
@@ -79,7 +79,7 @@ bridge?.addEventListener("message", ({ data }) => {
     gameStatus = new Map(data.games.map((game) => [game.id, game]));
     savedActivity = new Map(data.activity.map((activity) => [activity.accountId, activity]));
     if (data.sampled) for (const game of data.games) collectResources(game);
-    setText($("#total-usage"), `RAM ${memoryText(data.usage?.bytes)} · CPU ${cpuText(data.usage?.cpu)}`);
+    setText($("#total-usage"), `RAM ${usageText(data.usage, true)} · CPU ${usageText(data.usage, false)}`);
     if (!statusFrame) {
       statusFrame = requestAnimationFrame(() => {
         statusFrame = 0;
@@ -140,7 +140,7 @@ function t(source, ...args) {
 function applyLanguage(value) {
   language = Object.hasOwn(languageCodes, value) ? value : "pt-BR";
   document.documentElement.lang = language;
-  countFormat = new Intl.NumberFormat(language, { maximumFractionDigits: 1 });
+  countFormat = new Intl.NumberFormat(language, { maximumFractionDigits: 2 });
   for (const update of staticLabels) update();
   setText($("#language-code"), languageCodes[language]);
   for (const option of $("#language-dialog").querySelectorAll("[data-language]"))
@@ -229,10 +229,14 @@ function readLayout() {
     const saved = JSON.parse(localStorage.getItem(layoutKey) ?? "{}");
     return { library: saved.library !== false, details: saved.details !== false, toolbar: saved.toolbar !== false,
       mode: saved.mode === "grid" ? "grid" : "single",
+      section: ["games", "lives"].includes(saved.section) ? saved.section : null,
+      lastGroups: { games: saved.lastGroups?.games, lives: saved.lastGroups?.lives },
+      liveDetails: saved.liveDetails === true,
+      liveMode: ["grid", "single"].includes(saved.liveMode) ? saved.liveMode : "eco",
       activeTab: typeof saved.activeTab === "string" ? saved.activeTab : "",
       activeGroup: typeof saved.activeGroup === "string" ? saved.activeGroup : null,
       tabOrder: Array.isArray(saved.tabOrder) ? [...new Set(saved.tabOrder.filter((id) => typeof id === "string"))] : [] };
-  } catch { return { library: true, details: true, toolbar: true, mode: "single", activeTab: "", activeGroup: null, tabOrder: [] }; }
+  } catch { return { library: true, details: true, toolbar: true, mode: "single", lastGroups: {}, liveDetails: false, activeTab: "", activeGroup: null, tabOrder: [] }; }
 }
 
 function saveLayout() {
@@ -280,7 +284,7 @@ function accountGroup(group) {
   title.append(mark, element("span", "account-group-name", group.name), element("span", "account-group-count"));
   header.append(title);
   if (group.id) {
-    const options = button("editGroup", t("Opções do grupo {0}", group.name), "icon", "more", group.id);
+    const options = button("editGroup", "", "icon", "more", group.id);
     options.classList.add("library-options");
     header.append(options);
   }
@@ -323,6 +327,18 @@ function accountGroupId(account) {
   return groupsById.has(account?.groupId) ? account.groupId : "";
 }
 
+function liveGroup(group) {
+  return Boolean(group?.liveProfileId);
+}
+
+function sectionGroups() {
+  return snapshot.groups.filter(group => liveGroup(group) === (layout.section === "lives"));
+}
+
+function sectionArchives() {
+  return snapshot.accounts.filter(account => account.archived && Boolean(account.live) === (layout.section === "lives"));
+}
+
 function faviconImage() {
   const image = element("img", "site-favicon");
   image.alt = "";
@@ -338,6 +354,7 @@ function setFavicon(image, favicon) {
 }
 
 function updateGroupFavicons() {
+  if (layout.section === "lives") return;
   const first = new Map();
   for (const id of layout.tabOrder) {
     const account = accountsById.get(id);
@@ -350,8 +367,22 @@ function updateGroupFavicons() {
 }
 
 function renderAccounts(accounts, focused) {
-  setText($("#account-count"), accounts.length);
-  const groups = new Map(snapshot.groups.map((group) => [group.id, { ...group, accounts: [] }]));
+  const streams = layout.section === "lives";
+  for (const item of document.querySelectorAll("[data-action=selectSection]"))
+    item.setAttribute("aria-pressed", item.dataset.section === layout.section);
+  const label = streams ? t("Novo perfil") : t("Novo grupo");
+  $(".library-add").lastChild.data = label;
+  $(".group-rail-add").title = label;
+  $(".group-rail-add").setAttribute("aria-label", label);
+  $("#group-rail").setAttribute("aria-label", streams ? t("Atalhos de perfis") : t("Atalhos de grupos"));
+  $("#desk-tabs").setAttribute("aria-label", streams ? t("Abas das lives") : t("Abas das contas"));
+  setText($("#details-heading"), streams ? t("Detalhes da live") : t("Detalhes da conta"));
+  setText($("#no-details"), streams ? t("Selecione uma live no perfil.") : t("Selecione uma conta na biblioteca."));
+  setText($("#library-empty"), streams ? t("Crie um perfil para organizar suas lives.") : t("Crie um grupo para organizar suas contas."));
+  $("#workspace-page").setAttribute("aria-label", streams ? t("Lives") : t("Área de jogos"));
+  $(".view-modes").setAttribute("aria-label", streams ? t("Organização das lives") : t("Organização dos jogos"));
+  $("#archive-button .rail-link-label").textContent = streams ? t("Lives arquivadas") : t("Contas arquivadas");
+  const groups = new Map(sectionGroups().map((group) => [group.id, { ...group, accounts: [] }]));
   const ungrouped = { id: "", name: t("Sem grupo"), accounts: [] };
   for (const account of accounts) (groups.get(accountGroupId(account)) ?? ungrouped).accounts.push(account);
   if (ungrouped.accounts.length) groups.set(ungrouped.id, ungrouped);
@@ -362,16 +393,19 @@ function renderAccounts(accounts, focused) {
     title.title = group.name;
     const editGroup = card.querySelector("[data-action=editGroup]");
     if (editGroup) {
-      editGroup.title = t("Opções do grupo {0}", group.name);
+      editGroup.title = streams ? t("Opções do perfil {0}", group.name) : t("Opções do grupo {0}", group.name);
       editGroup.setAttribute("aria-label", editGroup.title);
     }
+    card.classList.toggle("is-live", streams);
+    if (streams) setText(title.querySelector(".account-group-mark"), initials(group.name));
     const add = card.querySelector(".group-add");
+    add.hidden = streams;
     add.lastChild.data = t("Nova conta");
     add.setAttribute("aria-label", t("Nova conta em {0}", group.name));
     const count = card.querySelector(".account-group-count");
     setText(count, group.accounts.length);
-    count.title = group.accounts.length === 1 ? t("1 conta") : t("{0} contas", group.accounts.length);
-    reconcile(card.querySelector(".account-group-list"), group.accounts, accountItem, (row, account) => {
+    count.title = streams ? t("Canais salvos") : group.accounts.length === 1 ? t("1 conta") : t("{0} contas", group.accounts.length);
+    reconcile(card.querySelector(".account-group-list"), streams ? [] : group.accounts, accountItem, (row, account) => {
       const active = account.id === focused?.id;
       row.className = `account-item tone-${account.color}${active ? " is-selected" : ""}`;
       row.firstElementChild.setAttribute("aria-label", t("Abrir {0}", account.name));
@@ -386,12 +420,14 @@ function renderAccounts(accounts, focused) {
     });
   });
   reconcile($("#group-shortcuts"), groups.values(), (group) => {
-    const control = button("openGroupMenu", "", "icon", group.id ? undefined : "folder");
+    const control = button(streams ? "focusGroup" : "openGroupMenu", "", "icon", group.id ? undefined : "folder");
     control.classList.add("group-shortcut");
     control.dataset.groupId = group.id;
-    control.setAttribute("popovertarget", "group-menu");
-    control.setAttribute("aria-controls", "group-menu");
-    control.setAttribute("aria-expanded", "false");
+    if (!streams) {
+      control.setAttribute("popovertarget", "group-menu");
+      control.setAttribute("aria-controls", "group-menu");
+      control.setAttribute("aria-expanded", "false");
+    }
     if (group.id) control.append(element("span", "group-shortcut-label"));
     control.append(faviconImage());
     return control;
@@ -401,7 +437,7 @@ function renderAccounts(accounts, focused) {
     if (group.id) setText(control.firstElementChild, initials(group.name));
   });
   updateGroupFavicons();
-  const archived = snapshot.accounts.filter((account) => account.archived).length;
+  const archived = sectionArchives().length;
   $("#archive-button").hidden = archived === 0;
   $("#archive-count").textContent = archived;
   markGroupSelection();
@@ -413,6 +449,9 @@ function renderDetails(account) {
   $("#account-details").hidden = !account;
   if (!account) return;
   const open = openGames.has(account.id);
+  $("#live-summary").hidden = !account.live;
+  setText($("#detail-delete .detail-action-label"), account.live ? t("Remover live") : t("Excluir"));
+  if (account.live) setText($("#live-platform"), livePlatform(account));
   $("#detail-profile").className = `detail-profile tone-${account.color}`;
   $("#detail-avatar").textContent = initials(account.name);
   $("#detail-name").textContent = account.name;
@@ -425,16 +464,22 @@ function renderDetails(account) {
   $("#detail-audio").setAttribute("aria-pressed", account.muted === true);
   $("#detail-audio .icon").className = `icon i-${account.muted ? "muted" : "audio"}`;
   $("#detail-audio span:last-child").textContent = account.muted ? t("Sem áudio") : t("Áudio ligado");
-  $("#detail-audio").title = account.muted ? t("Ativar áudio da conta") : t("Silenciar áudio da conta");
+  $("#detail-audio").title = account.live ? tabAudioLabel(account) : account.muted ? t("Ativar áudio da conta") : t("Silenciar áudio da conta");
   document.querySelectorAll(".detail-controls [data-action]").forEach((control) => { control.dataset.id = account.id; });
 }
 
 function memoryText(bytes) {
-  return Number.isFinite(bytes) ? `${countFormat.format(Math.round(bytes / (1024 * 1024)))} MB` : "—";
+  return Number.isFinite(bytes) ? `${countFormat.format(Math.round(bytes / (1024 * 1024) * 10) / 10)} MiB` : "—";
 }
 
 function cpuText(cpu) {
+  if (cpu > 0 && cpu < 0.01) return "<" + countFormat.format(0.01) + "%";
   return Number.isFinite(cpu) ? `${countFormat.format(cpu)}%` : "—";
+}
+
+function usageText(usage, memory) {
+  const value = memory ? memoryText(usage?.bytes) : cpuText(usage?.cpu);
+  return (usage?.shared || usage?.partial) && value !== "—" ? "≈" + value : value;
 }
 
 function collectResources(game) {
@@ -493,10 +538,10 @@ function connectionText(game) {
 }
 
 function scheduleCharts() {
-  if (chartFrame || !layout.details) return;
+  if (chartFrame || $("#details").inert) return;
   chartFrame = requestAnimationFrame(() => {
     chartFrame = 0;
-    if (!layout.details || !detailId) return;
+    if ($("#details").inert || !detailId) return;
     const trend = openGames.has(detailId) ? resourceHistory.get(detailId) ?? [] : [];
     drawHistory($("#ram-chart"), trend.map((point) => point.bytes).filter(Number.isFinite), 128 * 1024 * 1024);
     drawHistory($("#cpu-chart"), trend.map((point) => point.cpu).filter(Number.isFinite), 5);
@@ -513,15 +558,29 @@ function updateSidebarStatus() {
     const state = opened ? game?.state ?? "ready" : failed ? "error" : loading ? "loading" : "idle";
     const label = row.querySelector(".account-state");
     if (label.dataset.state !== state) label.dataset.state = state;
-    setText(label, opened ? connectionText(game) : failed ? t("Falha ao abrir") : loading ? t("Carregando…") : t("Aguardando"));
+    const playback = state === "ready" && game?.playback;
+    setText(label, playback?.playing && playback.height ? `${livePlatform(accountsById.get(id))} · ${playback.height}p`
+      : opened ? connectionText(game) : failed ? t("Falha ao abrir") : loading ? t("Carregando…") : t("Aguardando"));
   }
 }
 
 function updateGameStatus(updateAccounts = true) {
   if (updateAccounts) updateSidebarStatus();
+  updateLoginNotices();
+  if (!$("#live-board").hidden) updateLiveRows();
   const game = gameStatus.get(detailId);
   const opened = openGames.has(detailId);
   if (detailId) {
+    if (!$("#live-summary").hidden) {
+      const playback = game?.state === "ready" ? game.playback : null;
+      setText($("#live-resolution"), playback?.height ? playback.height + "p" : "—");
+      renderLivePoints($("#live-points"), playback?.points);
+      setText($("#live-playback"), playback?.state === "paused" ? t("Inicie a reprodução no canal.") :
+        !playback?.playing ? livePlaybackLabel(playback) :
+        !playback.audio ? t("Ative o som no player.") :
+        playback.target === playback.height && playback.target ? t("Menor resolução disponível") :
+        playback.target ? t("Ajustando para {0}p", playback.target) : t("Verificando qualidade"));
+    }
     setText($("#detail-status"), opened ? connectionText(game) : failedGames.has(detailId) ? t("Falha ao abrir") : t("Carregando…"));
     const detailStatus = $(".detail-status");
     const state = opened ? game?.state ?? "ready" : failedGames.has(detailId) ? "error" : "loading";
@@ -534,8 +593,8 @@ function updateGameStatus(updateAccounts = true) {
     setText($("#detail-pause span:last-child"), paused ? t("Retomar") : t("Pausar"));
     const pause = $("#detail-pause");
     if (pause.getAttribute("aria-pressed") !== String(paused)) pause.setAttribute("aria-pressed", paused);
-    setText($("#tab-ram"), memoryText(game?.usage?.bytes));
-    setText($("#tab-cpu"), cpuText(game?.usage?.cpu));
+    setText($("#tab-ram"), usageText(game?.usage, true));
+    setText($("#tab-cpu"), usageText(game?.usage, false));
     const activity = game?.activity ?? savedActivity.get(detailId);
     setText($("#activity-time"), activityText(activity?.seconds));
     const interrupted = activity?.interruptions ?? 0;
@@ -582,7 +641,7 @@ function updateGameStatus(updateAccounts = true) {
   }
   const ready = [...openGames].filter((id) => {
     const status = gameStatus.get(id);
-    return status?.state === "ready" && !status.detached;
+    return status?.state === "ready" && !status.detached && !accountsById.get(id)?.live;
   });
   const key = ready.join(",");
   if (key !== backgroundKey) {
@@ -594,8 +653,10 @@ function updateGameStatus(updateAccounts = true) {
 }
 
 function renderLayout(updateAccounts = true) {
-  const { library, details, toolbar } = layout;
-  const showToolbar = toolbar && openGames.has(selectedGame);
+  const { library, toolbar } = layout;
+  const details = $("#live-board").hidden ? layout.details : layout.liveDetails;
+  $(".top-tools [data-action=toggleToolbar]").hidden = !$("#live-board").hidden;
+  const showToolbar = toolbar && openGames.has(selectedGame) && $("#live-board").hidden;
   const desk = $("#desk-layout");
   desk.classList.toggle("has-library", library);
   desk.classList.toggle("has-details", details);
@@ -631,6 +692,15 @@ function renderInstallTargets(preferred = $("#install-target input:checked")?.va
   }));
 }
 
+function renderSessionCount() {
+  let lives = 0;
+  for (const id of openGames) if (accountsById.get(id)?.live) lives++;
+  const games = openGames.size - lives;
+  const gameLabel = games === 1 ? t("1 jogo aberto") : t("{0} jogos abertos", games);
+  const liveLabel = lives === 1 ? t("1 live aberta") : t("{0} lives abertas", lives);
+  setText($("#session-count"), `${gameLabel} · ${liveLabel}`);
+}
+
 function applySnapshot(data) {
   snapshot = data;
   groupsById = new Map(snapshot.groups.map((group) => [group.id, group]));
@@ -647,6 +717,7 @@ function applySnapshot(data) {
     saveLayout();
   }
   for (const id of openGames) if (!activeIds.has(id)) openGames.delete(id);
+  renderSessionCount();
   for (const id of favicons.keys()) if (!activeIds.has(id)) favicons.delete(id);
   for (const id of failedGames.keys()) if (!activeIds.has(id)) failedGames.delete(id);
   for (const id of resourceHistory.keys()) if (!activeIds.has(id)) resourceHistory.delete(id);
@@ -669,7 +740,9 @@ function createTab(account) {
   avatar.setAttribute("aria-hidden", "true");
   avatar.append(element("span"), faviconImage());
   select.replaceChildren(avatar, element("span", "desk-tab-name"));
-  tab.append(select, button("deleteAccount", "", "icon", "close", account.id));
+  tab.append(select);
+  if (account.live) tab.append(button("gameMute", "", "icon", "audio", account.id));
+  tab.append(button("deleteAccount", "", "icon", "close", account.id));
   return tab;
 }
 
@@ -681,8 +754,15 @@ function updateTab(tab, account) {
   setText(tab.querySelector(".desk-avatar > span"), initials(account.name));
   setFavicon(tab.querySelector(".site-favicon"), favicons.get(account.id));
   setText(tab.querySelector(".desk-tab-name"), account.name);
+  if (account.live) {
+    const audio = tab.querySelector("[data-action=gameMute]");
+    audio.title = tabAudioLabel(account);
+    audio.setAttribute("aria-label", audio.title);
+    audio.setAttribute("aria-pressed", account.muted);
+    audio.firstElementChild.className = `icon i-${account.muted ? "muted" : "audio"}`;
+  }
   const close = tab.lastElementChild;
-  close.title = t("Excluir conta de {0}", account.name);
+  close.title = account.live ? t("Remover {0}?", account.name) : t("Excluir conta de {0}", account.name);
   close.setAttribute("aria-label", close.title);
 }
 
@@ -808,27 +888,61 @@ function setupTabReordering() {
 }
 
 function renderWorkspace({ selectionOnly = false } = {}) {
-  const allGames = layout.tabOrder.map((id) => accountsById.get(id)).filter(Boolean);
-  const requested = accountsById.get(selectedGame);
-  const ungroupedAvailable = !groupsById.size || allGames.some((account) => !accountGroupId(account));
-  if (!groupsById.has(selectedGroup) && (selectedGroup !== "" || !ungroupedAvailable)) {
-    selectedGroup = requested ? accountGroupId(requested) : snapshot.groups[0]?.id ?? "";
+  const current = accountsById.get(selectedGame);
+  if (!layout.section) {
+    const previous = groupsById.get(selectedGroup);
+    const wasLive = previous ? liveGroup(previous) : current ? current.live : liveGroup(snapshot.groups[0]);
+    layout.section = wasLive ? "lives" : "games";
+  }
+  const streams = layout.section === "lives";
+  const allGames = layout.tabOrder.map(id => accountsById.get(id)).filter(account => account && Boolean(account.live) === streams);
+  const requested = current && Boolean(current.live) === streams ? current : null;
+  const groups = sectionGroups();
+  const ungroupedAvailable = !streams && allGames.some(account => !accountGroupId(account));
+  if (!groups.some(group => group.id === selectedGroup) && (selectedGroup !== "" || !ungroupedAvailable)) {
+    selectedGroup = requested ? accountGroupId(requested) : groups[0]?.id ?? "";
   }
   const games = allGames.filter((account) => accountGroupId(account) === selectedGroup);
+  const profile = groupsById.get(selectedGroup);
+  const mode = streams ? (layout.liveMode ?? "eco") : layout.mode;
+  const eco = streams && (!games.length || mode === "eco");
+  const groupKey = layout.section + "/" + selectedGroup;
+  const groupChanged = renderedGroup !== groupKey;
+  renderedGroup = groupKey;
+  if (groupChanged || !eco) {
+    $("#live-options").hidePopover();
+    $("#live-board").scrollTop = 0;
+  }
+  $("#live-board").hidden = !eco;
+  if (eco) renderLiveBoard(profile, games);
+  else if ($("#live-rows").childElementCount) $("#live-rows").replaceChildren();
+  for (const [action, label] of [["singleMode", streams ? t("Uma live por vez") : t("Um jogo por vez")],
+    ["gridMode", streams ? t("Mostrar lives em grade") : t("Mostrar jogos em grade")]]) {
+    const control = $(".view-modes [data-action=" + action + "]");
+    control.title = label;
+    control.setAttribute("aria-label", label);
+    control.disabled = streams && !games.length;
+  }
+  $(".view-modes [data-action=ecoMode]").hidden = !streams;
+  $(".view-modes [data-action=ecoMode]").setAttribute("aria-pressed", eco);
+  $("#live-summary [data-action=ecoMode]").hidden = eco;
+  const add = $("#desk-add");
+  add.hidden = eco;
+  add.dataset.action = streams ? "lives" : "add";
+  add.title = streams ? t("Abrir live") : t("Nova conta");
+  add.setAttribute("aria-label", add.title);
   const active = requested && accountGroupId(requested) === selectedGroup ? requested : games[0] ?? null;
   selectedGame = active?.id ?? "";
   if (selectedGame) groupTabs.set(selectedGroup, selectedGame);
-  if (layout.activeTab !== selectedGame || layout.activeGroup !== selectedGroup) {
+  if (layout.activeTab !== selectedGame || layout.activeGroup !== selectedGroup || layout.lastGroups[layout.section] !== selectedGroup) {
+    layout.lastGroups[layout.section] = selectedGroup;
     layout.activeTab = selectedGame;
     layout.activeGroup = selectedGroup;
     saveLayout();
   }
 
-  const groupChanged = renderedGroup !== selectedGroup;
-  renderedGroup = selectedGroup;
   if (!selectionOnly) {
     renderAccounts(allGames, active);
-    setText($("#session-count"), allGames.length === 1 ? t("1 conta aberta") : t("{0} contas abertas", allGames.length));
   } else {
     selectAccountIn($("#account-list"), ".account-item", "is-selected", selectedGame);
     if (groupChanged) markGroupSelection();
@@ -844,16 +958,21 @@ function renderWorkspace({ selectionOnly = false } = {}) {
   const zoom = active?.zoom || 100;
   $("#zoom-value").textContent = `${zoom}%`;
   document.querySelectorAll("[data-action=zoomPreset]").forEach((control) => control.setAttribute("aria-pressed", Number(control.dataset.zoom) === zoom));
-  $("[data-action=singleMode]").setAttribute("aria-pressed", layout.mode === "single");
-  $("[data-action=gridMode]").setAttribute("aria-pressed", layout.mode === "grid");
+  $("[data-action=singleMode]").setAttribute("aria-pressed", !eco && mode === "single");
+  $("[data-action=gridMode]").setAttribute("aria-pressed", !eco && mode === "grid");
   if (revealedGame !== selectedGame) {
     revealedGame = selectedGame;
     $(".desk-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   const stage = $("#game-stage");
-  const grid = layout.mode === "grid" && games.length > 1;
-  $("#empty-accounts").hidden = Boolean(active);
-  stage.hidden = !active;
+  const grid = mode === "grid" && games.length > 1;
+  $("#empty-accounts").hidden = eco || Boolean(active);
+  stage.hidden = eco || !active;
+  if (eco) {
+    if (stage.childElementCount) stage.replaceChildren();
+    renderLayout(!selectionOnly);
+    return;
+  }
   stage.classList.toggle("is-grid", grid);
   stage.classList.toggle("is-dense", grid && games.length > 4);
   if (!grid && active && stage.children.length === 1) {
@@ -898,7 +1017,11 @@ function applyPlacement() {
   const behind = hidingGames || document.querySelector("dialog[open]") ? []
     : backgroundReady.filter((id) => !foreground.has(id));
   const menu = $("#group-menu");
-  const placement = { games, behind, overlay: menu.matches(":popover-open") ? physicalBounds(menu) : undefined };
+  const overlay = menu.matches(":popover-open") ? {
+    ...physicalBounds(menu),
+    radius: Math.round(parseFloat(getComputedStyle(menu).borderTopRightRadius) * window.devicePixelRatio)
+  } : undefined;
+  const placement = { games, behind, overlay };
   const key = JSON.stringify(placement);
   if (key === sentPlacement) return;
   sentPlacement = key;
@@ -958,28 +1081,44 @@ async function showAccountDialog(account, requestedGroup) {
   editingAccount = account ?? null;
   const form = $("#account-form");
   form.reset();
-  $("#account-dialog-title").textContent = account ? t("Editar conta") : t("Nova conta");
+  $("#account-dialog-title").textContent = account?.live ? t("Editar canal") : account ? t("Editar conta") : t("Nova conta");
+  setText($("#account-dialog-title + p"), account?.live
+    ? t("Os canais do mesmo perfil compartilham um login por plataforma.")
+    : t("Cada conta guarda seus próprios logins e extensões."));
+  setText($("#account-name").previousElementSibling, account?.live ? t("Nome do canal") : t("Nome da conta"));
+  setText($("#account-form .color-field legend"), account?.live ? t("Cor do canal") : t("Cor da conta"));
+  $("#account-name").placeholder = account?.live ? t("Nome do canal") : t("Ex. Minha conta principal");
+  $("#account-url").placeholder = account?.live ? account.url : t("https://endereco-do-jogo.com");
   $("#save-account").textContent = account ? t("Salvar alterações") : t("Criar conta");
   $("#archive-account").hidden = !account;
+  setText($("#archive-account"), account?.live ? t("Arquivar live") : t("Arquivar conta"));
+  setText($("#confirm-dialog-title"), account?.live ? t("Arquivar live?") : t("Arquivar conta?"));
+  setText($("#confirm-dialog-title + p"), account?.live ? t("Você poderá restaurar esta live no mesmo perfil.") : t("Você poderá restaurar a conta com seus logins e extensões."));
   $("#account-error").hidden = true;
   $("#account-name").value = account?.name ?? "";
-  const groups = snapshot.groups;
+  setText($("#account-url").previousElementSibling, account?.live ? t("Link do canal") : t("Endereço do jogo"));
+  const groups = snapshot.groups.filter(group => !liveGroup(group));
   const groupId = account ? accountGroupId(account) : requestedGroup ?? selectedGroup ?? "";
   const group = $("#account-group");
   setOptions(group, [{ value: "", label: t("Sem grupo") }, ...groups.map(({ id, name }) => ({ value: id, label: name }))]);
   group.value = groups.some(({ id }) => id === groupId) ? groupId : "";
-  $("#account-group-field").hidden = groups.length === 0;
-  $("#account-url").value = account?.url ?? activeAccounts().findLast((item) => (item.groupId ?? "") === group.value)?.url ?? "";
+  $("#account-group-field").hidden = account?.live || groups.length === 0;
+  group.disabled = Boolean(account?.live);
+  $("#account-url").value = account?.url ?? activeAccounts().findLast((item) => !item.live && (item.groupId ?? "") === group.value)?.url ?? "";
   const color = account?.color ?? colors[activeAccounts().length % colors.length];
   form.elements.color.value = color;
   await showDialog($("#account-dialog"));
 }
 
 function renderArchives() {
-  const rows = snapshot.accounts.filter((account) => account.archived).map((account) => {
+  const streams = layout.section === "lives";
+  setText($("#archive-dialog-title"), streams ? t("Lives arquivadas") : t("Contas arquivadas"));
+  setText($("#archive-dialog-title + p"), streams ? t("Restaure uma live para voltar a vê-la no perfil.") : t("Restaure uma conta para voltar a usá-la no painel."));
+  const rows = sectionArchives().map((account) => {
     const row = element("div", "archive-row");
     const label = element("div", "");
-    label.append(element("h3", "", account.name), element("p", "", localHost(account.url)));
+    const subtitle = streams ? groupsById.get(account.groupId)?.name + " · " + livePlatform(account) : localHost(account.url);
+    label.append(element("h3", "", account.name), element("p", "", subtitle));
     row.append(label, button("restore", t("Restaurar"), "secondary", null, account.id),
       button("deleteAccount", t("Excluir {0}", account.name), "icon", "trash", account.id));
     return row;
@@ -994,7 +1133,10 @@ function startGame(id, automatic = false) {
   if (starting) return automatic ? starting.catch(() => {}) : starting;
   if (failedGames.delete(id)) updateGameStatus();
   const pending = invoke("openGame", { id, automatic }).then(() => {
-    if (accountsById.has(id)) openGames.add(id);
+    if (accountsById.has(id) && !openGames.has(id)) {
+      openGames.add(id);
+      renderSessionCount();
+    }
   }).catch((error) => {
     if (accountsById.has(id)) failedGames.set(id, error.message);
     if (!automatic) throw error;
@@ -1064,35 +1206,56 @@ function openGroupMenu(anchor) {
 }
 
 function selectGroup(id) {
-  if (id === selectedGroup) return;
+  if (layout.section === "lives") {
+    layout.liveMode = "eco";
+    saveLayout();
+  } else if (id === selectedGroup) return;
   selectedGroup = id;
   selectedGame = groupTabs.get(id) ?? "";
-  renderWorkspace({ selectionOnly: true });
+  renderWorkspace({ selectionOnly: layout.section === "games" });
+}
+
+function selectSection(section) {
+  closeGroupMenu();
+  layout.section = section;
+  if (section === "lives") layout.liveMode = "eco";
+  selectedGroup = layout.lastGroups[section] ?? null;
+  selectedGame = groupTabs.get(selectedGroup) ?? "";
+  renderWorkspace();
+  saveLayout();
 }
 
 async function playAccount(id) {
   const account = accountsById.get(id);
   if (!account) return;
+  const section = account.live ? "lives" : "games";
+  const selectionOnly = layout.section === section;
+  layout.section = section;
   selectedGroup = accountGroupId(account);
   selectedGame = id;
-  renderWorkspace({ selectionOnly: true });
+  renderWorkspace({ selectionOnly });
   await startGame(id);
 }
 
 function renderGroupOrder() {
-  const index = snapshot.groups.findIndex((group) => group.id === editingGroupId);
+  const groups = sectionGroups();
+  const index = groups.findIndex((group) => group.id === editingGroupId);
   $("#group-order").hidden = index < 0;
   if (index < 0) return;
-  setText($("#group-position"), t("{0} de {1}", index + 1, snapshot.groups.length));
+  setText($("#group-position"), t("{0} de {1}", index + 1, groups.length));
   $('#group-order [data-direction="up"]').disabled = movingGroup || index === 0;
-  $('#group-order [data-direction="down"]').disabled = movingGroup || index === snapshot.groups.length - 1;
+  $('#group-order [data-direction="down"]').disabled = movingGroup || index === groups.length - 1;
 }
 
 function showGroupDialog(group) {
   editingGroupId = group?.id ?? "";
   $("#group-form").reset();
-  setText($("#group-dialog-title"), group ? t("Editar grupo") : t("Novo grupo"));
-  setText($("#save-group"), group ? t("Salvar alterações") : t("Criar grupo"));
+  const streams = layout.section === "lives";
+  setText($("#group-dialog-title"), streams ? (group ? t("Editar perfil") : t("Novo perfil")) : (group ? t("Editar grupo") : t("Novo grupo")));
+  setText($("#group-name").previousElementSibling, streams ? t("Nome do perfil") : t("Nome do grupo"));
+  setText($("#group-order legend"), streams ? t("Posição do perfil") : t("Posição do grupo"));
+  setText($("#delete-group"), streams ? t("Excluir perfil") : t("Excluir grupo"));
+  setText($("#save-group"), group ? t("Salvar alterações") : streams ? t("Criar perfil") : t("Criar grupo"));
   $("#group-name").value = group?.name ?? "";
   $("#delete-group").hidden = !group;
   $("#group-error").hidden = true;
@@ -1349,13 +1512,37 @@ async function refreshWindowsStartup(method = "windowsStartup", payload) {
 }
 
 function togglePanel(panel) {
+  if (panel === "details" && !$("#live-board").hidden) panel = "liveDetails";
   layout[panel] = !layout[panel];
   saveLayout();
   renderLayout();
 }
 
+function setMode(mode) {
+  if (layout.section === "lives") layout.liveMode = mode;
+  else layout.mode = mode;
+  saveLayout();
+  renderWorkspace();
+}
+
 const layoutActions = new Set(["toggleLibrary", "toggleDetails", "toggleToolbar", "openGroupMenu", "closeGroupMenu"]);
 const actions = {
+  selectSection: control => selectSection(control.dataset.section),
+  liveOptions: showLiveOptions,
+  lives: showLiveDialog,
+  watchLive: async (control) => {
+    const id = control.dataset.id;
+    if (gameStatus.get(id)?.state === "paused") await invoke("pauseGame", { id });
+    if (gameStatus.get(id)?.detached) await invoke("detachGame", { id });
+    layout.liveMode = "single";
+    saveLayout();
+    await playAccount(id);
+  },
+  selectLive: (control) => {
+    $("#live-dialog").close();
+    layout.liveMode = "eco";
+    return playAccount(control.dataset.id);
+  },
   toggleLibrary: (control) => {
     const inLibrary = control.closest(".library-slot");
     togglePanel("library");
@@ -1415,10 +1602,12 @@ const actions = {
     const group = groupsById.get(editingGroupId);
     if (!group) return;
     const count = snapshot.accounts.filter((account) => account.groupId === group.id).length;
-    const description = count === 0 ? t("O grupo será excluído permanentemente.")
+    const description = liveGroup(group) ? t("Todos os canais, logins e dados locais deste perfil serão apagados.")
+      : count === 0 ? t("O grupo será excluído permanentemente.")
       : t("O grupo e {0} serão excluídos do GhostDeck. As abas, os logins e os dados locais dessas contas serão apagados.",
         count === 1 ? t("1 conta") : t("{0} contas", count));
-    return askConfirmation(t("Excluir o grupo {0}?", group.name), description, t("Excluir grupo"), "deleteGroup", group.id);
+    const title = liveGroup(group) ? t("Excluir o perfil {0}?", group.name) : t("Excluir o grupo {0}?", group.name);
+    return askConfirmation(title, description, $("#delete-group").textContent, "deleteGroup", group.id);
   },
   edit: (control) => showAccountDialog(activeAccounts().find((account) => account.id === control.dataset.id)),
   close: (control) => control.closest("dialog").close(),
@@ -1429,13 +1618,13 @@ const actions = {
     $("#confirm-dialog").close();
     $("#account-dialog").close();
     if ($("#extensions-dialog").open) await refreshExtensions(true);
-    toast(t("Conta arquivada."));
+    toast(layout.section === "lives" ? t("Live arquivada.") : t("Conta arquivada."));
   },
   restore: async (control) => {
     const id = control.dataset.id;
     applySnapshot(await invoke("restoreAccount", { id }));
     renderArchives();
-    toast(t("Conta restaurada."));
+    toast(layout.section === "lives" ? t("Live restaurada.") : t("Conta restaurada."));
     void startGame(id, true);
   },
   play: (control) => playAccount(control.dataset.id),
@@ -1450,7 +1639,8 @@ const actions = {
   deleteAccount: (control) => {
     const account = snapshot.accounts.find((item) => item.id === control.dataset.id);
     if (!account) return;
-    return askConfirmation(t("Excluir a conta {0}?", account.name), t("A conta, os logins e os dados locais deste perfil serão apagados do GhostDeck. A aba será fechada. Essa ação é permanente."), t("Excluir conta"), "deleteAccount", account.id);
+    if (account.live) return askConfirmation(t("Remover {0}?", account.name), t("Apenas esta live será removida. O login do perfil será mantido."), t("Remover live"), "deleteAccount", account.id);
+    return askConfirmation(t("Excluir a conta {0}?", account.name), t("A conta, seus logins e seus dados locais serão apagados do GhostDeck. A aba será fechada. Essa ação é permanente."), t("Excluir conta"), "deleteAccount", account.id);
   },
   confirmAction: async () => {
     const { command, id } = confirmation;
@@ -1462,19 +1652,25 @@ const actions = {
       }
       const result = await invoke(command, { id });
       applySnapshot(result);
-      if (result.failures?.length) throw new Error(t("Ainda faltam excluir estas contas: {0}. Tente novamente.", result.failures.join(", ")));
+      if (result.failures?.length) {
+        const names = result.failures.join(", ");
+        throw new Error(layout.section === "lives" ? t("Não foi possível remover os canais {0}. Tente novamente.", names)
+          : t("Ainda faltam excluir estas contas: {0}. Tente novamente.", names));
+      }
       dialog.close();
       if (command === "deleteGroup") $("#group-dialog").close();
       if ($("#archive-dialog").open) renderArchives();
-      toast(command === "deleteGroup" ? t("Grupo excluído.") : t("Conta excluída."));
+      if (layout.section === "lives") toast(command === "deleteGroup" ? t("Perfil excluído.") : t("Live removida."));
+      else toast(command === "deleteGroup" ? t("Grupo excluído.") : t("Conta excluída."));
     } catch (error) {
       const message = $("#confirm-action-error");
       message.firstElementChild.textContent = t(error.message);
       message.hidden = false;
     }
   },
-  singleMode: () => { layout.mode = "single"; saveLayout(); renderWorkspace(); },
-  gridMode: () => { layout.mode = "grid"; saveLayout(); renderWorkspace(); },
+  singleMode: () => setMode("single"),
+  gridMode: () => setMode("grid"),
+  ecoMode: () => setMode("eco"),
   gameReload: (control) => invoke("reloadGame", { id: control.dataset.id || selectedGame }),
   gameHome: (control) => invoke("homeGame", { id: control.dataset.id || selectedGame }),
   gameMute: async (control) => applySnapshot(await invoke("muteGame", { id: control.dataset.id })),
@@ -1513,6 +1709,7 @@ document.addEventListener("click", async (event) => {
   const control = event.target.closest("button[data-action]");
   if (!control || control.disabled) return;
   const name = control.dataset.action;
+  if (control.closest("#live-options")) $("#live-options").hidePopover();
   if (name === "focusGame" && event.detail > 0 && performance.now() < ignoreTabClickUntil) return;
   const action = actions[name];
   if (!action) return;
@@ -1595,6 +1792,294 @@ $("#startup-toggle").addEventListener("change", (event) => {
   void refreshWindowsStartup("setWindowsStartup", { enabled: event.currentTarget.checked });
 });
 
+function livePlatform(account) {
+  return localHost(account.url) === "kick.com" ? "Kick" : "Twitch";
+}
+
+function updateLoginNotices() {
+  // Each profile shares one session per platform. An authenticated tab can
+  // coexist with an older channel page that still shows its sign-in button.
+  const sessions = new Map();
+  for (const id of openGames) {
+    const account = accountsById.get(id);
+    if (!account?.live) continue;
+    const status = gameStatus.get(id);
+    const signedIn = status?.playback?.signedIn;
+    if (status?.state !== "ready" || signedIn == null) continue;
+    const platform = livePlatform(account);
+    const key = account.groupId + "/" + platform;
+    if (signedIn) sessions.set(key, null);
+    else if (!sessions.has(key) || (sessions.get(key) && id === selectedGame))
+      sessions.set(key, { id: platform, account });
+  }
+  const missing = new Map();
+  for (const session of sessions.values()) {
+    if (!session) continue;
+    const profile = session.account.groupId;
+    if (!missing.has(profile)) missing.set(profile, []);
+    missing.get(profile).push(session);
+  }
+  const streams = layout.section === "lives";
+  const notices = $("#live-login-notices");
+  const current = streams ? missing.get(selectedGroup) ?? [] : [];
+  if (notices.hidden !== !current.length) notices.hidden = !current.length;
+  reconcile(notices, current, () => {
+    const notice = element("div", "live-login-notice");
+    notice.append(element("span"), button("watchLive", "", "quiet"));
+    return notice;
+  }, (notice, { id: platform, account }) => {
+    setText(notice.firstElementChild, t("Sem login na {0}", platform));
+    const open = notice.lastElementChild;
+    const viewing = layout.liveMode === "single" && selectedGame === account.id && !gameStatus.get(account.id)?.detached;
+    if (open.hidden !== viewing) open.hidden = viewing;
+    if (open.dataset.id !== account.id) open.dataset.id = account.id;
+    setText(open, t("Abrir canal"));
+    const label = t("Abrir {0} para entrar na {1}", account.name, platform);
+    if (open.getAttribute("aria-label") !== label) open.setAttribute("aria-label", label);
+  });
+
+  for (const control of document.querySelectorAll('[data-action="selectSection"][data-section="lives"]')) {
+    const hasWarning = missing.size > 0;
+    control.classList.toggle("login-needed", hasWarning);
+    const label = hasWarning ? t("Lives") + " · " + t("Há lives abertas sem login.") : t("Lives");
+    const title = hasWarning || control.closest("#group-rail") ? label : "";
+    if (control.title !== title) control.title = title;
+    if (control.getAttribute("aria-label") !== label) control.setAttribute("aria-label", label);
+  }
+  if (!streams) return;
+  for (const control of document.querySelectorAll(".group-title, .group-shortcut")) {
+    const group = groupsById.get(control.dataset.groupId);
+    if (!group) continue;
+    const warnings = missing.get(group.id) ?? [];
+    control.classList.toggle("login-needed", warnings.length > 0);
+    const label = [group.name, ...warnings.map(item => t("Sem login na {0}", item.id))].join(" · ");
+    if (control.title !== label) control.title = label;
+    if (control.getAttribute("aria-label") !== label) control.setAttribute("aria-label", label);
+  }
+}
+
+function tabAudioLabel(account) {
+  return account.muted ? t("Ouvir a aba {0}", account.name) : t("Silenciar a aba {0}", account.name);
+}
+
+function showLiveOptions(control) {
+  const menu = $("#live-options");
+  const id = control.dataset.id;
+  const paused = gameStatus.get(id)?.state === "paused";
+  menu.replaceChildren(
+    button("gamePause", paused ? t("Retomar") : t("Pausar"), "quiet", paused ? "play" : "pause", id),
+    button("gameReload", t("Recarregar"), "quiet", "refresh", id),
+    button("edit", t("Editar canal"), "quiet", "edit", id),
+    button("deleteAccount", t("Remover live"), "quiet", "trash", id));
+  const rect = control.getBoundingClientRect();
+  menu.showPopover();
+  menu.style.left = Math.max(6, rect.right - menu.offsetWidth) + "px";
+  menu.style.top = (rect.bottom + menu.offsetHeight + 10 < innerHeight
+    ? rect.bottom + 4 : Math.max(6, rect.top - menu.offsetHeight - 4)) + "px";
+  menu.firstElementChild.focus({ preventScroll: true });
+}
+
+$("#live-board").addEventListener("scroll", () => $("#live-options").hidePopover(), { passive: true });
+
+function renderLivePoints(node, points) {
+  const missing = points == null || points === "";
+  setText(node, missing ? "0" : points);
+  if (missing) node.title = t("Saldo ainda não informado pelo canal.");
+  else node.removeAttribute("title");
+}
+
+function renderLiveBoard(profile, accounts) {
+  setText($("#live-board-title"), profile?.name ?? t("Lives"));
+  $("#live-claim").checked = Boolean(profile?.autoClaim);
+  $(".claim-option").hidden = !accounts.some(a => livePlatform(a) === "Twitch");
+  reconcile($("#live-rows"), accounts, (account) => {
+    const row = element("article", "live-row");
+    const cover = button("focusGame", "", "quiet", null, account.id);
+    cover.classList.add("live-cover");
+    const preview = element("img", "live-preview");
+    preview.alt = "";
+    preview.hidden = true;
+    const brand = element("span", "live-brand");
+    brand.append(element("span", "live-badge"), element("strong"));
+    cover.replaceChildren(element("span", "live-initials"), preview, element("span", "live-state"),
+      element("span", "live-quality"), brand);
+    const actions = element("div", "live-actions");
+    actions.append(button("gameMute", "", "icon", "audio", account.id), element("span", "live-bonus"),
+      button("watchLive", "", "secondary", null, account.id), button("liveOptions", "", "icon", "more", account.id));
+    const metrics = element("div", "live-metrics");
+    for (const key of ["points", "ram", "cpu"]) {
+      const metric = element("div", "live-" + key);
+      metric.append(element("span"), element("strong"));
+      metrics.append(metric);
+    }
+    row.append(cover, actions, metrics);
+    return row;
+  }, (row, account) => {
+    const platform = livePlatform(account);
+    row.dataset.platform = platform;
+    const cover = row.querySelector(".live-cover");
+    if (row.dataset.url !== account.url) {
+      row.dataset.url = account.url;
+      delete row.dataset.previewAt;
+      const preview = row.querySelector(".live-preview");
+      preview.hidden = true;
+      preview.removeAttribute("src");
+    }
+    cover.title = platform + " · " + account.name;
+    setText(cover.querySelector(".live-initials"), initials(account.name));
+    setText(cover.querySelector(".live-badge"), platform[0]);
+    setText(cover.querySelector("strong"), account.name);
+    const options = row.querySelector("[data-action=liveOptions]");
+    options.setAttribute("aria-controls", "live-options");
+    options.title = t("Opções do canal {0}", account.name);
+    options.setAttribute("aria-label", options.title);
+    const open = row.querySelector("[data-action=watchLive]");
+    setText(open, t("Abrir"));
+    open.setAttribute("aria-label", t("Abrir {0}", account.name));
+    const audio = row.querySelector("[data-action=gameMute]");
+    audio.title = tabAudioLabel(account);
+    audio.setAttribute("aria-label", audio.title);
+    audio.setAttribute("aria-pressed", account.muted);
+    audio.firstElementChild.className = "icon i-" + (account.muted ? "muted" : "audio");
+    setText(row.querySelector(".live-points span"), t("Pontos"));
+    row.querySelector(".live-points").title = t("O saldo aparece quando o chat informa os pontos. A plataforma decide quais visualizações contam.");
+    row.querySelector(".live-metrics").title = t("RAM privada e CPU da renderização. ≈ indica processos compartilhados ou uma leitura parcial. O total inclui o navegador e o GhostDeck.");
+    setText(row.querySelector(".live-ram span"), "RAM");
+    setText(row.querySelector(".live-cpu span"), "CPU");
+  });
+}
+
+async function refreshLivePreview(row, id, playing) {
+  const image = row.querySelector(".live-preview");
+  if (!playing) {
+    if (!image.hidden) { image.hidden = true; image.removeAttribute("src"); }
+    delete row.dataset.previewAt;
+    return;
+  }
+  const now = Date.now();
+  if (document.hidden || document.querySelector("dialog[open]") || now - Number(row.dataset.previewAt || 0) < 60000) return;
+  const rect = row.getBoundingClientRect();
+  const board = $("#live-board").getBoundingClientRect();
+  if (rect.bottom <= board.top || rect.top >= board.bottom) return;
+  row.dataset.previewAt = String(now);
+  const data = await invoke("livePreview", { id }).catch(() => null);
+  if (!row.isConnected || row.dataset.previewAt !== String(now)) return;
+  image.hidden = !data;
+  if (data) image.src = data;
+  else image.removeAttribute("src");
+}
+
+function livePlaybackLabel(playback) {
+  if (playback?.playing) return t("Em reprodução");
+  switch (playback?.state) {
+    case "paused": return t("Vídeo pausado");
+    case "shell":
+    case "buffering": return t("Carregando vídeo…");
+    case "error": return t("Erro no vídeo");
+    case "ended": return t("Vídeo encerrado");
+    case "missing": return t("Aguardando vídeo");
+    default: return t("Conferindo…");
+  }
+}
+
+function updateLiveRows() {
+  for (const row of $("#live-rows").children) {
+    const id = row.dataset.account;
+    const status = gameStatus.get(id);
+    const playback = status?.state === "ready" ? status.playback : null;
+    const playing = playback?.playing;
+    const state = failedGames.has(id) ? t("Falha ao abrir") : !status ? t("Conferindo…")
+      : status.state !== "ready" || status.detached ? connectionText(status)
+      : livePlaybackLabel(playback);
+    row.classList.toggle("selected", id === selectedGame);
+    row.classList.toggle("playing", Boolean(playing));
+    setText(row.querySelector(".live-state"), state);
+    setText(row.querySelector(".live-quality"), playback?.height ? playback.height + "p" : "");
+    setText(row.querySelector(".live-bonus"), playback?.bonus ? t("Baú disponível") : "");
+    void refreshLivePreview(row, id, playing);
+    renderLivePoints(row.querySelector(".live-points strong"), playback?.points);
+    setText(row.querySelector(".live-ram strong"), usageText(status?.usage, true));
+    setText(row.querySelector(".live-cpu strong"), usageText(status?.usage, false));
+  }
+}
+
+$("#live-claim").addEventListener("change", async (event) => {
+  const control = event.currentTarget;
+  const profile = selectedGroup;
+  const errorLabel = $("#live-board-error");
+  errorLabel.hidden = true;
+  control.disabled = true;
+  try {
+    applySnapshot(await invoke("setAutoClaim", { profile, enabled: control.checked }));
+  } catch (error) {
+    control.checked = groupsById.get(selectedGroup)?.autoClaim ?? false;
+    setText(errorLabel, t(error.message));
+    errorLabel.hidden = false;
+  } finally { control.disabled = false; }
+});
+
+function showLiveDialog(control) {
+  $("#live-form").reset();
+  $("#live-channel").placeholder = "twitch.tv/...";
+  $("#live-error").hidden = true;
+  const profiles = snapshot.groups.filter(liveGroup);
+  const selected = control.dataset.groupId || selectedGroup;
+  const picker = $("#live-profile");
+  setOptions(picker, [...profiles.map(profile => ({ value: profile.id, label: profile.name })),
+    { value: "", label: t("Novo perfil") }]);
+  picker.value = profiles.some(profile => profile.id === selected) ? selected : profiles[0]?.id ?? "";
+  if (!profiles.length)
+    $("#live-profile-name").value = "Lives";
+  updateLiveProfile();
+  return showDialog($("#live-dialog"));
+}
+
+function updateLiveProfile() {
+  const profile = $("#live-profile").value;
+  $("#live-profile-name").disabled = Boolean(profile);
+  $("#live-profile-field").hidden = Boolean(profile);
+  $("#live-error").hidden = true;
+  $("#live-list").replaceChildren(...activeAccounts().filter(account => account.live && account.groupId === profile).map(account => {
+    const row = button("selectLive", "", "quiet", null, account.id);
+    row.classList.add("tone-" + account.color);
+    row.replaceChildren(element("strong", "", livePlatform(account)), element("span", "", account.name),
+      icon(account.muted ? "muted" : "audio"));
+    return row;
+  }));
+}
+
+$("#live-profile").addEventListener("change", updateLiveProfile);
+$("#live-form").addEventListener("change", (event) => {
+  if (event.target.name === "platform")
+    $("#live-channel").placeholder = event.target.value === "kick" ? "kick.com/..." : "twitch.tv/...";
+});
+$("#live-channel").addEventListener("input", (event) => {
+  const link = event.target.value.trim().match(/^(?:https?:\/\/)?(?:(?:www|m)\.)?(twitch\.tv|kick\.com)\//i);
+  if (link) $("#live-form").elements.platform.value = link[1].toLowerCase().startsWith("kick") ? "kick" : "twitch";
+});
+$("#live-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = $("#open-live");
+  if (submit.disabled) return;
+  submit.disabled = true;
+  const errorLabel = $("#live-error");
+  errorLabel.hidden = true;
+  try {
+    const data = await invoke("addLive", { ...Object.fromEntries(new FormData(event.currentTarget)), muted: $("#live-muted").checked });
+    layout.liveMode = "eco";
+    selectedGame = data.createdId;
+    selectedGroup = data.accounts.find(account => account.id === selectedGame)?.groupId;
+    saveLayout();
+    applySnapshot(data);
+    $("#live-dialog").close();
+    await playAccount(data.createdId);
+  } catch (error) {
+    if (!$("#live-dialog").open) return toast(t(error.message));
+    setText(errorLabel, t(error.message));
+    errorLabel.hidden = false;
+  } finally { submit.disabled = false; }
+});
+
 $("#group-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = $("#save-group");
@@ -1603,9 +2088,15 @@ $("#group-form").addEventListener("submit", async (event) => {
   const errorLabel = $("#group-error");
   errorLabel.hidden = true;
   try {
-    applySnapshot(await invoke("saveGroup", {
-      ...Object.fromEntries(new FormData(event.currentTarget)), id: editingGroupId
-    }));
+    const data = await invoke("saveGroup", {
+      ...Object.fromEntries(new FormData(event.currentTarget)), id: editingGroupId, live: layout.section === "lives"
+    });
+    if (data.createdId) {
+      layout.liveMode = "eco";
+      selectedGroup = data.createdId;
+      selectedGame = "";
+    }
+    applySnapshot(data);
     $("#group-dialog").close();
   } catch (error) {
     setText(errorLabel, t(error.message));
@@ -1654,6 +2145,12 @@ const resizeObserver = new ResizeObserver(() => {
   applyPlacement();
 });
 resizeObserver.observe($("#game-stage"));
+// Games run in separate WebViews, so their pointer events never reach the dashboard.
+window.addEventListener("blur", closeGroupMenu);
+document.addEventListener("pointerdown", (event) => {
+  if (groupMenuAnchor && !groupMenuAnchor.contains(event.target) && !$("#group-menu").contains(event.target))
+    closeGroupMenu();
+}, true);
 $("#group-menu").addEventListener("toggle", () => {
   if (!$("#group-menu").matches(":popover-open")) closeGroupMenu();
   schedulePlacement();
