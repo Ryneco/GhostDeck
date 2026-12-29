@@ -138,6 +138,7 @@
             <div><strong id="live-platform"></strong><output id="live-resolution"></output></div>
             <p id="live-playback"></p>
             <div><span>Pontos do canal</span><output id="live-points"></output></div>
+            <button class="button button-quiet points-history" type="button" data-action="pointHistory" aria-haspopup="dialog"><span>Histórico de pontos</span><strong></strong></button>
             <button type="button" class="button button-secondary" data-action="ecoMode"><span class="icon i-eco" aria-hidden="true"></span>Modo econômico</button>
           </div>
           <div class="detail-controls">
@@ -202,6 +203,30 @@
     <footer class="dialog-footer">
       <span>livepix.gg/rynex</span>
       <button type="button" class="button button-primary" data-action="openSupport">Apoiar pelo LivePix<span class="icon i-detach" aria-hidden="true"></span></button>
+    </footer>
+  </dialog>
+
+  <dialog id="points-dialog" class="dialog" aria-labelledby="points-heading" closedby="any">
+    <header class="dialog-heading">
+      <div><h2 id="points-heading">Histórico de pontos</h2><p id="points-channel"></p></div>
+      <button type="button" class="button button-icon" data-action="close" aria-label="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
+    </header>
+    <div class="dialog-body">
+      <div class="points-summary">
+        <div><span>Saldo inicial</span><strong id="points-start"></strong></div>
+        <div><span>Último saldo</span><strong id="points-last"></strong></div>
+        <div><span>Ganhos</span><strong id="points-gained"></strong></div>
+      </div>
+      <div class="points-context">
+        <p id="points-since"></p>
+        <div id="points-chests" hidden><span>Baús coletados</span><strong></strong></div>
+      </div>
+      <ol id="points-changes"></ol>
+      <p id="points-note"></p>
+    </div>
+    <footer class="dialog-footer">
+      <span>O saldo do canal não muda.</span>
+      <button type="button" class="button button-secondary" data-action="resetPoints"><span class="icon i-refresh" aria-hidden="true"></span>Zerar histórico</button>
     </footer>
   </dialog>
 

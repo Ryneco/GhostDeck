@@ -111,4 +111,4 @@ internal sealed record LiveChannel(string Name, bool Twitch)
 }
 
 internal sealed record LivePlayback(int Height, int Target, bool Playing, bool Audio, string? Points, bool Bonus, string? State,
-    bool? SignedIn, bool RetryBlocked);
+    bool? SignedIn, bool RetryBlocked, double? ChestAt, bool ChestEstimated);

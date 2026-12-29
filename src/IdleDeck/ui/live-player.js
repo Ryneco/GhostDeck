@@ -4,8 +4,7 @@
   const twitch = ["www.twitch.tv", "twitch.tv", "m.twitch.tv"].includes(location.hostname);
   if (!twitch && !["kick.com", "www.kick.com"].includes(location.hostname)) return;
 
-  const settings = twitch ? '[data-a-target="player-settings-button"]'
-    : '.z-controls button[aria-haspopup="menu"], [data-testid="player-settings-button"]';
+  const settings = '[data-a-target="player-settings-button"]';
   const quality = '[data-a-target="player-settings-menu-item-quality"]';
   const options = twitch ? '[data-a-target="player-settings-submenu-quality-option"]'
     : '[role="menuitemradio"], [role="radio"]';
@@ -72,6 +71,7 @@
   function lowestOption(menu) {
     let best = null;
     for (const row of menu.querySelectorAll(options)) {
+      if (row.matches(':disabled, [aria-disabled="true"], [data-disabled]')) continue;
       const label = row.textContent.trim() || row.getAttribute("aria-label") || row.labels?.[0]?.textContent.trim() || "";
       const match = /^(\d{2,4})\s*p\s*(\d{2,3})?/i.exec(label);
       if (!match) continue;
@@ -83,49 +83,89 @@
     return best;
   }
 
-  async function waitFor(read) {
-    for (let i = 0; i < 10; i++) {
+  async function waitFor(read, attempts = 10) {
+    for (let i = 0; i < attempts; i++) {
       const result = read();
       if (result) return result;
       await delay(50);
     }
   }
 
-  // Only operate menus opened here. Leave a viewer's open controls alone.
-  async function chooseQuality(state) {
-    const button = document.querySelector(settings);
-    if (!button || button.getAttribute("aria-expanded") === "true" ||
-        document.activeElement?.matches('input, textarea, [contenteditable="true"]') ||
-        document.querySelector('[role="dialog"][aria-modal="true"]:not(#onetrust-banner-sdk), [role="menu"][data-state="open"], [data-a-target="player-settings-menu"]')) return;
+  function kickSettings(video) {
+    const frame = video.parentElement;
+    return frame?.querySelector('button:has(svg[data-ds-icon="Settings"]), button[aria-label="Configurações"], button[aria-label="Settings"], button[aria-label="Configuración"]') ??
+      document.querySelector('[data-testid="player-settings-button"], .z-controls button[aria-haspopup="menu"]');
+  }
+
+  function kickQualityEntry(menu) {
+    // Kick joins the label and the selected value in textContent (e.g. "QualidadeAuto").
+    return [...menu.querySelectorAll('button, [role="menuitem"]')].find(item =>
+      /^(quality|qualidade|calidad)/i.test(item.textContent.trim()));
+  }
+
+  // Kick mounts controls on movement. Wide players use a dropdown, narrow ones a dialog.
+  async function chooseKickQuality(state) {
+    const { video } = state;
+    if (busyWithPage()) return;
+    let button = kickSettings(video);
+    if (!button) {
+      const rect = video.getBoundingClientRect();
+      for (const type of ["pointermove", "mousemove"])
+        video.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse",
+          clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }));
+      button = await waitFor(() => kickSettings(video));
+    }
+    if (!button || current !== state || busyWithPage() || button.getAttribute("aria-expanded") === "true") return;
+    const interaction = lastInteraction;
+    const dropdown = button.getAttribute("aria-haspopup") === "menu";
+    const dialogs = '[role="dialog"][data-state="open"], [role="dialog"][aria-modal="true"]:not(#onetrust-banner-sdk)';
+    const before = new Set(document.querySelectorAll(dialogs));
+    const findMenu = () => document.getElementById(button.getAttribute("aria-controls") || "") ??
+      document.querySelector('[data-radix-menu-content][data-state="open"]') ??
+      [...document.querySelectorAll(dialogs)].find(node => !before.has(node) && (kickQualityEntry(node) || lowestOption(node)));
     let menu;
     try {
-      if (twitch) {
-        button.click();
-        const entry = await waitFor(() => document.querySelector(quality));
-        if (!entry || current !== state) return;
-        entry.click();
-        menu = document;
-      } else {
-        // The Kick dropdown opens on pointerdown and renders outside the player.
+      if (dropdown)
         button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
-        if (button.getAttribute("aria-expanded") !== "true") button.click();
-        menu = await waitFor(() => document.getElementById(button.getAttribute("aria-controls") ?? "") ??
-          document.querySelector('[data-radix-menu-content][data-state="open"]'));
-        if (!menu) return;
-        const entry = [...menu.querySelectorAll('[role="menuitem"]')].find(item =>
-          /^(quality|qualidade|calidad)\b/i.test(item.textContent.trim()));
-        if (entry && !lowestOption(menu)) entry.click();
-      }
-      const choice = await waitFor(() => lowestOption(menu));
+      else button.click();
+      menu = await waitFor(findMenu, 20);
+      if (!menu || current !== state || lastInteraction !== interaction) return;
+      const entry = kickQualityEntry(menu);
+      if (entry && !lowestOption(menu)) entry.click();
+      const choice = await waitFor(() => {
+        menu = findMenu() ?? menu;
+        return lowestOption(menu);
+      }, 20);
+      if (!choice || current !== state || lastInteraction !== interaction || video !== channelVideo()) return;
+      if (choice.control.getAttribute("aria-checked") !== "true") choice.control.click();
+      state.target = choice.height;
+    } finally {
+      if (menu?.isConnected && lastInteraction === interaction && menu.getAttribute("data-state") !== "closed")
+        menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    }
+  }
+
+  // Only operate menus opened here. Leave a viewer's open controls alone.
+  async function chooseQuality(state) {
+    if (document.activeElement?.matches('input, textarea, [contenteditable="true"]') ||
+        document.querySelector('[role="menu"][data-state="open"], [data-a-target="player-settings-menu"]')) return;
+    if (!twitch) return chooseKickQuality(state);
+    const button = document.querySelector(settings);
+    if (!button || button.getAttribute("aria-expanded") === "true" ||
+        document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+    try {
+      button.click();
+      const entry = await waitFor(() => document.querySelector(quality));
+      if (!entry || current !== state) return;
+      entry.click();
+      const choice = await waitFor(() => lowestOption(document));
       if (!choice || current !== state || state.video !== channelVideo()) return;
       const { control, height } = choice;
       if (!control.checked && control.getAttribute("aria-checked") !== "true") control.click();
       state.target = height;
     } finally {
-      if (twitch && document.querySelector(quality + ', ' + options + ', [data-a-target="player-settings-menu"]'))
+      if (document.querySelector(quality + ', ' + options + ', [data-a-target="player-settings-menu"]'))
         button.click();
-      if (!twitch && menu?.isConnected && button.getAttribute("aria-expanded") === "true")
-        menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     }
   }
 
@@ -186,11 +226,39 @@
     return null;
   }
 
+  const bonusSelector = '.claimable-bonus button, button.claimable-bonus, [data-test-selector="claimable-bonus"] button, button[data-test-selector="claimable-bonus"], .claimable-bonus__icon';
+  const bonusButton = () => document.querySelector(bonusSelector)?.closest("button");
   let lastClaim = 0;
   let claimedButton = null;
-  function bonusAvailable(collect) {
+  let pendingChest = null;
+  let collectedChest = null;
+  // Capture manual and automatic clicks before Twitch removes the button.
+  if (twitch) document.addEventListener("click", event => {
+    const button = event.target.closest?.("button");
+    if (!button || button !== bonusButton() || button.disabled || button.getAttribute("aria-disabled") === "true") return;
+    claimedButton = button;
+    lastClaim = Date.now();
+    pendingChest = { path: location.pathname, at: lastClaim, before: balance(), missing: 0 };
+  }, true);
+
+  function bonusAvailable(collect, points, loggedIn) {
     if (!twitch) return false;
-    const button = document.querySelector('.claimable-bonus button, button.claimable-bonus, [data-test-selector="claimable-bonus"] button, .claimable-bonus__icon')?.closest("button");
+    const button = bonusButton();
+    if (pendingChest) {
+      const { path, at, before } = pendingChest;
+      if (path !== location.pathname || Date.now() - at > 20000 || loggedIn === false) pendingChest = null;
+      else if (button || !points) pendingChest.missing = 0;
+      else {
+        // A rounded balance may not visibly increase. Require the chest to stay
+        // gone across two samples in that case, with the balance still present.
+        const rounded = /\p{L}/u.test(points) || /\p{L}/u.test(before ?? "");
+        const value = label => Number(label.replace(/[.,\s]/g, ""));
+        if (rounded ? ++pendingChest.missing >= 2 : before && value(points) > value(before)) {
+          collectedChest = { path, at, estimated: rounded };
+          pendingChest = null;
+        }
+      }
+    }
     if (!button) { claimedButton = null; return false; }
     if (button.disabled || button.getAttribute("aria-disabled") === "true" || !button.getClientRects().length) return false;
     if (collect && claimedButton !== button && Date.now() - lastClaim > 30000) {
@@ -232,10 +300,14 @@
       } else if (performance.now() - current.advancedAt > 25000) state = "buffering";
     }
     const playing = state === "playing";
-    return { state, signedIn: signedIn(), height: offline ? 0 : video?.videoHeight ?? 0, target: current?.target ?? 0,
+    const points = balance();
+    const loggedIn = signedIn();
+    return { state, signedIn: loggedIn, height: offline ? 0 : video?.videoHeight ?? 0, target: current?.target ?? 0,
       retryBlocked: !playing && busyWithPage(),
       playing, audio: !!video && !video.muted && video.volume > 0,
-      points: balance(), bonus: bonusAvailable(playing && autoClaim === true) };
+      points, bonus: bonusAvailable(playing && autoClaim === true, points, loggedIn),
+      chestAt: collectedChest?.path === location.pathname ? collectedChest.at : null,
+      chestEstimated: collectedChest?.estimated === true };
   };
   const refreshVideo = video => { void update(video).catch(() => { /* Retry when controls are ready. */ }); };
   const refresh = () => { if (!channelOffline()) refreshVideo(channelVideo()); };

@@ -547,6 +547,9 @@ try {
     await start();
     await until(() => client.evaluate("document.querySelectorAll('.desk-tab [data-action=gameMute]').length === 2"), "restore live tabs");
     assert.deepEqual((await deck("state")).accounts.map(account => account.muted), [true, false]);
+    assert.deepEqual(await client.evaluate("snapshot.accounts.map(account => pointHistory.get(account.id)?.gained)"), [50, 10]);
+    assert.deepEqual(await client.evaluate("snapshot.accounts.map(account => pointHistory.get(account.id)?.chests ?? 0)"), [1, 0]);
+    log("channel point gains persist after reset and restart");
     log("saved live channels and independent tab audio after restart");
     const legacyState = await deck("state");
     await stop();

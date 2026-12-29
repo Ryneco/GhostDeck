@@ -578,6 +578,30 @@ h1, h2, h3, p { margin: 0; }
 .live-metrics span, .live-metrics strong { display: block; }
 .live-metrics span { font-size: .67rem; color: var(--muted); }
 .live-metrics strong { font-size: .83rem; margin-top: 4px; overflow-wrap: anywhere; }
+.points-history.button {
+  width: 100%; justify-content: flex-start; gap: 7px; padding: 7px 12px;
+  border: 0; border-top: 1px solid var(--border); border-radius: 0;
+  color: var(--muted); font-size: .75rem; font-weight: 500;
+}
+.points-history strong { margin-left: auto; font-variant-numeric: tabular-nums; }
+.points-history .i-clock::after { top: 4px; left: 7px; }
+.points-history::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 1px 1px 0 0; transform: rotate(45deg); }
+#live-summary .points-history { padding: 6px 2px 0; }
+.points-history strong, #points-gained, #points-changes .gain { color: #63d9ac; }
+:root[data-theme="light"] :is(.points-history strong, #points-gained, #points-changes .gain) { color: #007052; }
+#points-dialog { font-size: .8rem; font-variant-numeric: tabular-nums; }
+#points-dialog p, #points-dialog span, #points-changes { color: var(--muted); line-height: 1.45; }
+#points-dialog .dialog-footer > span { margin-right: auto; }
+.points-summary { display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; background: var(--rail); padding: 13px; border-radius: 10px; border: 1px solid var(--border); }
+.points-summary strong { display: block; margin-top: 4px; font-size: 1.05rem; overflow-wrap: anywhere; }
+.points-context { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+#points-chests { display: flex; align-items: center; gap: 8px; padding: 4px 9px; border-radius: 8px; background: var(--theme-fill); }
+#points-chests strong, #points-changes .chest { color: #cdb5ff; }
+:root[data-theme="light"] :is(#points-chests strong, #points-changes .chest) { color: #674097; }
+#points-changes { list-style: none; padding: 0; margin: 0; }
+#points-changes:empty { display: none; }
+#points-changes li { display: flex; justify-content: space-between; border-top: 1px solid var(--border); padding: 6px 0; }
+#points-changes .loss { color: var(--warning); }
 @container (max-width: 280px) {
   .live-actions { flex-wrap: wrap; }
   .live-metrics { grid-template-columns: 1fr; }

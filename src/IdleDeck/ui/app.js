@@ -52,6 +52,8 @@ let tabDrag = null;
 let dragFrame = 0;
 let ignoreTabClickUntil = 0;
 const resourceHistory = new Map();
+const pointHistoryKey = "idledeck.livePoints";
+const pointHistory = readPointHistory();
 const paintedCharts = new WeakMap();
 let countFormat = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 });
 const openGames = new Set();
@@ -85,6 +87,9 @@ bridge?.addEventListener("message", ({ data }) => {
   }
   if (data.event === "gameStatus") {
     gameStatus = new Map(data.games.map((game) => [game.id, game]));
+    for (const game of data.games) {
+      if (game.playback?.points && accountsById.get(game.id)?.live) recordPoints(game.id, game.playback);
+    }
     savedActivity = new Map(data.activity.map((activity) => [activity.accountId, activity]));
     if (data.sampled) for (const game of data.games) collectResources(game);
     setText($("#total-usage"), `RAM ${usageText(data.usage, true)} · CPU ${usageText(data.usage, false)}`);
@@ -585,6 +590,7 @@ function updateGameStatus(updateAccounts = true) {
       const playback = game?.state === "ready" ? game.playback : null;
       setText($("#live-resolution"), playback?.height ? playback.height + "p" : "—");
       renderLivePoints($("#live-points"), playback?.points);
+      renderPointButton($("#live-summary .points-history"), detailId);
       setText($("#live-playback"), playback?.state === "paused" ? t("Inicie a reprodução no canal.") :
         !playback?.playing ? livePlaybackLabel(playback) :
         !playback.audio ? t("Ative o som no player.") :
@@ -783,6 +789,13 @@ function applySnapshot(data) {
   if ($("#extensions-dialog").open) renderInstallTargets();
   const activeIds = new Set(accountsById.keys());
   const knownIds = new Set(snapshot.accounts.map((account) => account.id));
+  const previousSize = pointHistory.size;
+  for (const [id, item] of pointHistory) {
+    // The editor can replace the channel while keeping the same card and profile.
+    if (!knownIds.has(id) || (activeIds.has(id) && accountsById.get(id).url !== item.url))
+      pointHistory.delete(id);
+  }
+  if (pointHistory.size !== previousSize) savePointHistory();
   const order = layout.tabOrder.filter((id) => knownIds.has(id));
   const orderedIds = new Set(order);
   for (const id of activeIds) if (!orderedIds.has(id)) order.push(id);
@@ -1614,6 +1627,24 @@ const layoutActions = new Set(["toggleLibrary", "toggleDetails", "toggleToolbar"
 const actions = {
   selectSection: control => selectSection(control.dataset.section),
   liveOptions: showLiveOptions,
+  pointHistory: (control) => {
+    const dialog = $("#points-dialog");
+    dialog.dataset.id = control.dataset.id;
+    renderPointHistory();
+    return showDialog(dialog);
+  },
+  resetPoints: () => {
+    const id = $("#points-dialog").dataset.id;
+    const item = pointHistory.get(id);
+    if (!item) return;
+    const points = gameStatus.get(id)?.playback?.points;
+    const since = Date.now();
+    Object.assign(item, { start: item.last, since, gained: 0, changes: [], chests: 0, lastChestAt: since,
+      approximate: points ? parsePoints(points)?.approximate ?? item.approximate : item.approximate, estimatedChests: false });
+    savePointHistory();
+    renderPointHistory();
+    updateGameStatus();
+  },
   lives: showLiveDialog,
   watchLive: async (control) => {
     const id = control.dataset.id;
@@ -1976,6 +2007,97 @@ function showLiveOptions(control) {
 
 $("#live-board").addEventListener("scroll", () => $("#live-options").hidePopover(), { passive: true });
 
+function readPointHistory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(pointHistoryKey) || "[]");
+    return new Map(saved.filter(([, item]) => Number.isSafeInteger(item?.last) &&
+      Number.isSafeInteger(item.start) && Number.isSafeInteger(item.gained) && Array.isArray(item.changes)));
+  } catch { return new Map(); }
+}
+
+function savePointHistory() {
+  try { localStorage.setItem(pointHistoryKey, JSON.stringify([...pointHistory])); }
+  catch { toast(t("Não foi possível salvar o histórico de pontos.")); }
+}
+
+function parsePoints(label) {
+  const match = /^(\d[\d.,]*)(milhões|mio|mil|mi|mn|k|m|b)?$/u.exec(label.toLowerCase().replace(/\s/g, ""));
+  if (!match) return null;
+  const [, digits, unit] = match;
+  const multiplier = !unit ? 1 : /^(k|mil)$/.test(unit) ? 1e3 : unit === "b" ? 1e9 : 1e6;
+  if (!unit && !/^\d+(?:[.,]\d{3})*$/.test(digits)) return null;
+  const amount = Math.round(Number(unit ? digits.replace(",", ".") : digits.replace(/[.,]/g, "")) * multiplier);
+  return Number.isSafeInteger(amount) ? { amount, approximate: !!unit } : null;
+}
+
+function recordPoints(id, playback) {
+  if (!playback?.points || playback.signedIn === false) return false;
+  const sample = parsePoints(playback.points);
+  if (!sample) return false;
+  const { amount, approximate } = sample;
+  const account = accountsById.get(id);
+  const previous = pointHistory.get(id);
+  const item = previous ?? { url: account.url, start: amount, last: amount, since: Date.now(), gained: 0, changes: [], approximate };
+  const delta = amount - item.last;
+  // The player repeats the latest collection on every status tick.
+  const chest = playback.chestAt > (item.lastChestAt ?? 0) && livePlatform(account) === "Twitch";
+  if (previous && !delta && !chest) return false;
+  if (delta) {
+    item.last = amount;
+    item.approximate ||= approximate;
+    item.gained += Math.max(0, delta);
+    item.changes.unshift({ at: Date.now(), delta });
+  }
+  if (chest) {
+    item.lastChestAt = playback.chestAt;
+    item.chests = (item.chests ?? 0) + 1;
+    item.estimatedChests ||= playback.chestEstimated;
+    item.changes.push({ at: playback.chestAt, chest: true, estimated: playback.chestEstimated });
+    item.changes.sort((a, b) => b.at - a.at);
+  }
+  item.changes.length = Math.min(item.changes.length, 5);
+  pointHistory.set(id, item);
+  savePointHistory();
+  const dialog = $("#points-dialog");
+  if (dialog.open && dialog.dataset.id === id) renderPointHistory();
+  return true;
+}
+
+function gainedText(item) {
+  return item ? (item.approximate ? "≈" : "") + "+" + countFormat.format(item.gained) : "—";
+}
+
+function renderPointButton(control, id) {
+  control.dataset.id = id;
+  setText(control.querySelector("span:not(.icon)"), t("Histórico de pontos"));
+  setText(control.querySelector("strong"), gainedText(pointHistory.get(id)));
+}
+
+function renderPointHistory() {
+  const dialog = $("#points-dialog");
+  const id = dialog.dataset.id;
+  const account = accountsById.get(id);
+  const item = pointHistory.get(id);
+  const date = time => new Date(time).toLocaleString(language, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  setText($("#points-channel"), [account.name, livePlatform(account), groupsById.get(account.groupId)?.name].join(" · "));
+  setText($("#points-start"), item ? countFormat.format(item.start) : "—");
+  setText($("#points-last"), item ? countFormat.format(item.last) : "—");
+  setText($("#points-gained"), gainedText(item));
+  $("#points-chests").hidden = livePlatform(account) !== "Twitch";
+  setText($("#points-chests strong"), (item?.estimatedChests ? "≈" : "") + countFormat.format(item?.chests ?? 0));
+  setText($("#points-since"), item ? t("Desde {0}", date(item.since)) : t("Aguardando o primeiro saldo do canal."));
+  $("#points-changes").replaceChildren(...(item?.changes ?? []).map(({ at, delta, chest, estimated }) => {
+    const row = element("li");
+    row.append(element("span", "", date(at)));
+    if (chest) row.append(element("strong", "chest", (estimated ? "≈ " : "") + t("Baú coletado")));
+    else row.append(element("strong", delta > 0 ? "gain" : "loss", (delta > 0 ? "+" : "") + countFormat.format(delta)));
+    return row;
+  }));
+  setText($("#points-note"), t("Os ganhos somam os aumentos observados no saldo.") +
+    (item?.approximate ? " " + t("Valores aproximados porque o canal abrevia o saldo.") : ""));
+  dialog.querySelector('[data-action="resetPoints"]').hidden = !item;
+}
+
 function renderLivePoints(node, points) {
   const missing = points == null || points === "";
   setText(node, missing ? "0" : points);
@@ -2007,7 +2129,11 @@ function renderLiveBoard(profile, accounts) {
       metric.append(element("span"), element("strong"));
       metrics.append(metric);
     }
-    row.append(cover, actions, metrics);
+    const history = button("pointHistory", "", "quiet", null, account.id);
+    history.classList.add("points-history");
+    history.setAttribute("aria-haspopup", "dialog");
+    history.replaceChildren(icon("clock"), element("span"), element("strong"));
+    row.append(cover, actions, metrics, history);
     return row;
   }, (row, account) => {
     const platform = livePlatform(account);
@@ -2094,6 +2220,7 @@ function updateLiveRows() {
     setText(row.querySelector(".live-bonus"), playback?.bonus ? t("Baú disponível") : "");
     void refreshLivePreview(row, id, playing);
     renderLivePoints(row.querySelector(".live-points strong"), playback?.points);
+    renderPointButton(row.querySelector(".points-history"), id);
     setText(row.querySelector(".live-ram strong"), usageText(status?.usage, true));
     setText(row.querySelector(".live-cpu strong"), usageText(status?.usage, false));
   }
