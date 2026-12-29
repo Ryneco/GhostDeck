@@ -410,6 +410,16 @@ internal sealed class DeckWindow : Form
             case "openData":
                 using (Process.Start(new ProcessStartInfo(store.DataPath) { UseShellExecute = true })) { }
                 break;
+            case "openSupport" when AppLanguage.Current == "pt-BR":
+                try
+                {
+                    using var browser = Process.Start(new ProcessStartInfo("https://livepix.gg/rynex") { UseShellExecute = true });
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    throw new InvalidOperationException("Não foi possível abrir o navegador. Copie o endereço do LivePix abaixo.");
+                }
+                break;
             default: throw new ArgumentException("Ação desconhecida.");
         }
         return null;

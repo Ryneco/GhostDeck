@@ -151,6 +151,8 @@ function applyLanguage(value) {
   countFormat = new Intl.NumberFormat(language, { maximumFractionDigits: 2 });
   for (const update of staticLabels) update();
   setText($("#language-code"), languageCodes[language]);
+  for (const button of document.querySelectorAll('[data-action="support"]')) button.hidden = language !== "pt-BR";
+  if (language !== "pt-BR" && $("#support-dialog").open) $("#support-dialog").close();
   for (const option of $("#language-dialog").querySelectorAll("[data-language]"))
     option.setAttribute("aria-pressed", option.dataset.language === language);
 }
@@ -1638,6 +1640,16 @@ const actions = {
   toggleToolbar: () => togglePanel("toolbar"),
   extensions: (control) => showExtensions(control.dataset.id),
   data: () => invoke("openData"),
+  support: () => {
+    if (language !== "pt-BR") return;
+    $("#support-error").hidden = true;
+    return showDialog($("#support-dialog"));
+  },
+  openSupport: async () => {
+    if (language !== "pt-BR") return;
+    await invoke("openSupport");
+    $("#support-dialog").close();
+  },
   exit: () => invoke("requestExit"),
   settings: async () => {
     await showDialog($("#settings-dialog"));
@@ -1801,7 +1813,7 @@ document.addEventListener("click", async (event) => {
   if (waitForAction) control.disabled = true;
   try { await action(control); }
   catch (error) {
-    const dialog = control.closest("#extensions-dialog, #extension-accounts-dialog, #remove-extension-dialog, #group-dialog");
+    const dialog = control.closest("#extensions-dialog, #extension-accounts-dialog, #remove-extension-dialog, #group-dialog, #support-dialog");
     const message = dialog?.querySelector(".inline-error");
     if (message) {
       setText(message, t(error.message));
@@ -2130,17 +2142,31 @@ function updateLiveProfile() {
       icon(account.muted ? "muted" : "audio"));
     return row;
   }));
+  updateLiveRecommendation();
+}
+
+function updateLiveRecommendation() {
+  const profile = $("#live-profile").value;
+  const input = $("#live-channel").value.trim().toLowerCase();
+  const link = input.match(/^(?:https?:\/\/)?(?:(?:www|m)\.)?(twitch\.tv|kick\.com)\/([^/?#]*)/);
+  const platforms = $("#live-form").elements.platform;
+  if (link) platforms.value = link[1] === "kick.com" ? "kick" : "twitch";
+  const platform = platforms.value === "kick" ? "Kick" : "Twitch";
+  $("#live-channel").placeholder = platform === "Kick" ? "kick.com/..." : "twitch.tv/...";
+  const channel = link ? link[2] : input.replace(/^@/, "");
+  const accounts = activeAccounts().filter(account =>
+    account.live && account.groupId === profile && livePlatform(account) === platform);
+  const duplicate = accounts.some(account => new URL(account.url).pathname === "/" + channel);
+  const notice = $("#live-recommendation");
+  notice.hidden = accounts.length < 2 || duplicate;
+  setText(notice, notice.hidden ? "" : t("Este perfil já tem {0} lives na {1}. Recomendamos até 2 por plataforma, mas você pode continuar.", accounts.length, platform));
 }
 
 $("#live-profile").addEventListener("change", updateLiveProfile);
 $("#live-form").addEventListener("change", (event) => {
-  if (event.target.name === "platform")
-    $("#live-channel").placeholder = event.target.value === "kick" ? "kick.com/..." : "twitch.tv/...";
+  if (event.target.name === "platform") updateLiveRecommendation();
 });
-$("#live-channel").addEventListener("input", (event) => {
-  const link = event.target.value.trim().match(/^(?:https?:\/\/)?(?:(?:www|m)\.)?(twitch\.tv|kick\.com)\//i);
-  if (link) $("#live-form").elements.platform.value = link[1].toLowerCase().startsWith("kick") ? "kick" : "twitch";
-});
+$("#live-channel").addEventListener("input", updateLiveRecommendation);
 $("#live-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = $("#open-live");

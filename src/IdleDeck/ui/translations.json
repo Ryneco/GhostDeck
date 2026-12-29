@@ -1,6 +1,7 @@
 {
   "Biblioteca": {"en-US":"Library","es-ES":"Biblioteca"},
   "Lives": {"en-US":"Live streams","es-ES":"Directos"},
+  "Este perfil já tem {0} lives na {1}. Recomendamos até 2 por plataforma, mas você pode continuar.": {"en-US":"This profile already has {0} streams on {1}. We recommend up to 2 per platform, but you can continue.","es-ES":"Este perfil ya tiene {0} directos en {1}. Recomendamos hasta 2 por plataforma, pero puedes continuar."},
   "Sem login na {0}": {"en-US":"Signed out of {0}","es-ES":"Sin sesión en {0}"},
   "Abrir canal": {"en-US":"Open channel","es-ES":"Abrir canal"},
   "Abrir {0} para entrar na {1}": {"en-US":"Open {0} to sign in to {1}","es-ES":"Abrir {0} para iniciar sesión en {1}"},

@@ -256,7 +256,77 @@ async function add(name, url, groupId) {
 
 const log = (message) => console.log(`PASS ${message}`);
 try {
-  if (process.argv.includes("--store-window")) {
+  if (process.argv.includes("--support")) {
+    process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP *.twitch.tv ~NOTFOUND, MAP kick.com ~NOTFOUND"';
+    await start();
+    // Keep external browser launches out of the test while exercising the modal.
+    await client.evaluate(`window.supportClicks = 0;
+      const originalInvoke = invoke;
+      invoke = (method, payload) => method === 'openSupport'
+        ? Promise.resolve(++window.supportClicks) : originalInvoke(method, payload);`);
+    const support = "[data-action=support]";
+    const closeSupport = "#support-dialog [data-action=close]";
+    await click("#library " + support);
+    await until(() => client.evaluate("document.querySelector('#support-dialog').open"), "support modal opens");
+    assert.equal(await client.evaluate("window.supportClicks"), 0);
+    assert.match(await client.evaluate("document.querySelector('#support-message').textContent"), /gratuito.*voluntária/s);
+    await sleep(250);
+    await screenshot("apoio.png");
+    await click(closeSupport);
+    await click("#library [data-action=toggleLibrary]");
+    await click("#group-rail " + support);
+    await click("#support-dialog [data-action=openSupport]");
+    await until(() => client.evaluate("window.supportClicks === 1 && !document.querySelector('#support-dialog').open"), "explicit LivePix action");
+    await click("#group-rail [data-action=toggleLibrary]");
+    for (const locale of ["en-US", "es-ES", "pt-BR"]) {
+      await selectLanguage(locale);
+      assert.equal(await client.evaluate("document.querySelectorAll('[data-action=support]:not([hidden])').length"), locale === "pt-BR" ? 2 : 0);
+    }
+    log("optional support in Brazilian Portuguese on both rails");
+
+    const first = (await deck("addLive", { profileName: "Principal", channel: "alpha", platform: "twitch" })).groups[0].id;
+    const second = (await deck("addLive", { profileName: "Outro", channel: "beta", platform: "twitch" })).groups[1].id;
+    const archived = await deck("addLive", { profile: second, channel: "archived", platform: "twitch" });
+    await deck("archiveAccount", { id: archived.createdId });
+    await deck("addLive", { profile: first, channel: "beta", platform: "twitch" });
+    await deck("addLive", { profile: first, channel: "alpha", platform: "kick" });
+    await client.evaluate("invoke('state').then(applySnapshot)");
+    await click("#library [data-section=lives]");
+    await click("#live-add");
+    const input = async (selector, text, type = "input") => {
+      await value(selector, text);
+      await client.evaluate(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new Event("${type}", {bubbles:true}))`);
+    };
+    const notice = () => client.evaluate("document.querySelector('#live-recommendation').textContent");
+    await input("#live-channel", "gamma");
+    assert.match(await notice(), /2 lives na Twitch/);
+    await click(".live-services input[value=kick]");
+    assert.equal(await notice(), "");
+    await input("#live-channel", "https://m.twitch.tv/ALPHA/?ref=demo");
+    assert.equal(await notice(), "");
+    await input("#live-channel", "@gamma");
+    await input("#live-profile", second, "change");
+    assert.equal(await notice(), "");
+    await input("#live-profile", "", "change");
+    assert.equal(await notice(), "");
+    await input("#live-profile", first, "change");
+    assert.match(await notice(), /2 lives na Twitch/);
+    await sleep(250);
+    await screenshot("aviso-lives.png");
+    await click("#open-live");
+    await until(() => client.evaluate("!document.querySelector('#live-dialog').open && !document.querySelector('#open-live').disabled"), "third channel accepted", 30000);
+    await deck("addLive", { profile: first, channel: "beta", platform: "kick" });
+    await client.evaluate("invoke('state').then(applySnapshot)");
+    await click("#live-add");
+    await input("#live-channel", "delta");
+    assert.match(await notice(), /3 lives na Twitch/);
+    await input("#live-channel", "https://kick.com/gamma");
+    assert.match(await notice(), /2 lives na Kick/);
+    await input("#live-channel", "kick.com/beta");
+    assert.equal(await notice(), "");
+    assert.deepEqual(client.errors, []);
+    log("per-profile and per-platform guidance, archived and repeated channels, third channel allowed");
+  } else if (process.argv.includes("--store-window")) {
     await start();
     const pageUrl = base + "?account=store";
     await add("Loja", pageUrl);

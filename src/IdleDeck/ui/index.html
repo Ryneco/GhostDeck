@@ -32,6 +32,7 @@
         <p id="library-empty" class="rail-note" hidden>Crie um grupo para organizar suas contas.</p>
         <div id="account-list" class="account-list"></div>
         <div class="rail-footer">
+          <button class="button button-quiet" type="button" data-action="support" aria-haspopup="dialog" aria-controls="support-dialog" hidden><span class="support-heart" aria-hidden="true">♥</span><span class="rail-link-label">Apoiar o Deck</span></button>
           <button class="button button-quiet" type="button" data-action="extensions"><span class="icon i-puzzle" aria-hidden="true"></span><span class="rail-link-label">Extensões</span></button>
           <button class="button button-quiet" type="button" data-action="archives" id="archive-button" hidden><span class="icon i-archive" aria-hidden="true"></span><span class="rail-link-label">Contas arquivadas</span><span id="archive-count"></span></button>
           <button class="button button-quiet" type="button" data-action="settings" aria-haspopup="dialog" aria-controls="settings-dialog"><span class="icon i-settings" aria-hidden="true"></span><span class="rail-link-label">Configurações</span></button>
@@ -45,6 +46,7 @@
         <div id="group-shortcuts" class="group-shortcuts"></div>
         <button class="button button-icon group-rail-add" type="button" data-action="addGroup" aria-label="Novo grupo" title="Novo grupo"><span class="icon i-plus" aria-hidden="true"></span></button>
         <div class="group-rail-tools">
+          <button class="button button-icon" type="button" data-action="support" aria-label="Apoiar o Deck" aria-haspopup="dialog" aria-controls="support-dialog" hidden><span class="support-heart" aria-hidden="true">♥</span></button>
           <button class="button button-icon" type="button" data-action="extensions" aria-label="Extensões" title="Extensões"><span class="icon i-puzzle" aria-hidden="true"></span></button>
           <button class="button button-icon" type="button" data-action="settings" aria-haspopup="dialog" aria-controls="settings-dialog" aria-label="Configurações" title="Configurações"><span class="icon i-settings" aria-hidden="true"></span></button>
           <button class="button button-icon" type="button" data-action="language" aria-haspopup="dialog" aria-controls="language-dialog" aria-label="Idioma" title="Idioma"><span class="icon i-globe" aria-hidden="true"></span></button>
@@ -187,6 +189,22 @@
     <p class="group-menu-empty" id="group-menu-empty" hidden>Nenhuma conta neste grupo.</p>
   </section>
 
+  <dialog id="support-dialog" class="dialog" aria-labelledby="support-heading" aria-describedby="support-message" closedby="any" lang="pt-BR">
+    <header class="dialog-heading">
+      <h2 id="support-heading"><span class="support-heart" aria-hidden="true">♥</span>Apoiar o Deck</h2>
+      <button type="button" class="button button-icon" data-action="close" aria-label="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
+    </header>
+    <div class="dialog-body" id="support-message">
+      <p>O GhostDeck é gratuito. Você pode usar todos os recursos sem pagar nada.</p>
+      <p>Se o Deck facilita sua rotina, que tal apoiar o projeto pelo LivePix? A contribuição é voluntária e ajuda a manter o app em desenvolvimento.</p>
+      <div class="inline-error" id="support-error" role="alert" hidden></div>
+    </div>
+    <footer class="dialog-footer">
+      <span>livepix.gg/rynex</span>
+      <button type="button" class="button button-primary" data-action="openSupport">Apoiar pelo LivePix<span class="icon i-detach" aria-hidden="true"></span></button>
+    </footer>
+  </dialog>
+
   <dialog id="live-dialog" class="dialog" aria-labelledby="live-heading" closedby="any">
     <form id="live-form">
       <header class="dialog-heading">
@@ -203,8 +221,9 @@
           <label><input class="sr-only" type="radio" name="platform" value="kick"><span>Kick</span></label>
         </div>
         <label class="field"><span>Nome ou link do canal</span>
-          <input id="live-channel" name="channel" required maxlength="2048" autocomplete="off" spellcheck="false" placeholder="twitch.tv/..." autofocus>
+          <input id="live-channel" name="channel" required maxlength="2048" autocomplete="off" spellcheck="false" placeholder="twitch.tv/..." autofocus aria-describedby="live-recommendation">
         </label>
+        <p id="live-recommendation" role="status" hidden></p>
         <div class="live-preferences">
           <div><strong>Menor resolução disponível</strong><p>A qualidade se ajusta às opções de vídeo do canal.</p></div>
           <label><input id="live-muted" type="checkbox" checked><span>Silenciar a aba</span></label>

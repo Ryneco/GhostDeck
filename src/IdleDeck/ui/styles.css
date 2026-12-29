@@ -290,6 +290,13 @@ h1, h2, h3, p { margin: 0; }
 .rail-footer { border-top: 1px solid var(--border); margin-top: 9px; padding-top: 7px; display: grid; gap: 2px; }
 .rail-footer > button { min-height: 32px; padding-inline: 7px; }
 .rail-link-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.support-heart { display: inline-grid; place-items: center; flex: none; width: 15px; color: #f68aa8; font: 17px/1 "Segoe UI Symbol", sans-serif; }
+:root[data-theme="light"] .support-heart { color: #b43263; }
+#support-heading { display: flex; align-items: center; gap: 11px; }
+#support-heading .support-heart { width: 36px; height: 36px; font-size: 21px; background: color-mix(in srgb, currentColor 13%, transparent); border-radius: 11px; }
+#support-message { font-size: .9rem; line-height: 1.55; gap: 9px; color: var(--muted); }
+#support-message p:first-child { font-weight: 600; color: var(--text-strong); }
+#support-dialog .dialog-footer > span { margin-right: auto; color: var(--muted); font-size: .79rem; user-select: text; }
 #archive-count { font-size: .69rem; color: var(--quiet); }
 
 .tone-ember { --tone: #e7c3bb; --shade: #433635; }
@@ -487,16 +494,17 @@ h1, h2, h3, p { margin: 0; }
 .extension-shortcut img { width: 17px; height: 17px; object-fit: contain; flex-shrink: 0; }
 .stage-wrap { flex: 1; min-height: 0; min-width: 0; margin-top: 7px; position: relative; }
 #live-login-notices { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 7px; }
-.live-login-notice {
+.live-login-notice, #live-recommendation {
   display: flex; flex: 1 1 auto; align-items: center; gap: 9px; flex-wrap: wrap;
   padding: 5px 7px 5px 12px; min-height: 38px; border-radius: 10px;
   font-size: .8rem; font-weight: 600; color: var(--warning);
   background: color-mix(in srgb, var(--warning) 8%, var(--rail));
   border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--rail));
 }
-.live-login-notice::before {
+#live-recommendation { flex-wrap: nowrap; padding: 9px 11px; font-size: .78rem; font-weight: 500; line-height: 1.45; }
+.live-login-notice::before, #live-recommendation::before {
   content: "!"; display: grid; place-items: center; width: 16px; height: 16px;
-  border: 1.5px solid currentColor; border-radius: 50%; font-weight: 800; font-size: .7rem;
+  border: 1.5px solid currentColor; border-radius: 50%; font-weight: 800; font-size: .7rem; flex: none;
 }
 .live-login-notice .button {
   margin-left: auto; padding: 4px 9px; min-height: 27px; color: var(--text-strong); font-size: .75rem;
@@ -626,6 +634,12 @@ h1, h2, h3, p { margin: 0; }
 .live-summary output { font-weight: 700; font-variant-numeric: tabular-nums; }
 #live-list { max-height: 112px; overflow-y: auto; scrollbar-width: thin; }
 #live-list:empty { display: none; }
+@media (max-height: 720px) {
+  #live-dialog .dialog-body { gap: 8px; }
+  #live-list { max-height: 70px; }
+  #live-dialog .dialog-footer { position: sticky; bottom: 0; background: inherit; }
+  #live-form { background: inherit; }
+}
 #live-list .button { width: 100%; justify-content: flex-start; }
 #live-list strong { color: var(--tone); background: var(--shade); border-radius: 5px; padding: 4px 7px; font-size: .69rem; }
 #live-list .button > span:first-of-type { margin-right: auto; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
