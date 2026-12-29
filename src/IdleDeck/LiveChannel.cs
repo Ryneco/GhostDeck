@@ -90,13 +90,13 @@ internal sealed record LiveChannel(string Name, bool Twitch)
         }
     }
 
-    public static async Task<LivePlayback?> ReadAsync(CoreWebView2 core, string? channelUrl, bool autoClaim)
+    public static async Task<LivePlayback?> ReadAsync(CoreWebView2 core, string? channelUrl, bool autoClaim, bool background)
     {
         try
         {
             var expected = CurrentChannel(core, channelUrl);
             if (expected is null) return null;
-            var args = JsonSerializer.Serialize(new { autoClaim, channel = expected.AbsolutePath.TrimEnd('/').ToLowerInvariant() });
+            var args = JsonSerializer.Serialize(new { autoClaim, background, channel = expected.AbsolutePath.TrimEnd('/').ToLowerInvariant() });
             var json = await core.ExecuteScriptAsync($"window[Symbol.for('GhostDeck.liveStatus')]?.({args})")
                 .WaitAsync(TimeSpan.FromSeconds(2));
             if (json.Length > 1024) return null;
@@ -111,4 +111,4 @@ internal sealed record LiveChannel(string Name, bool Twitch)
 }
 
 internal sealed record LivePlayback(int Height, int Target, bool Playing, bool Audio, string? Points, bool Bonus, string? State,
-    bool? SignedIn);
+    bool? SignedIn, bool RetryBlocked);

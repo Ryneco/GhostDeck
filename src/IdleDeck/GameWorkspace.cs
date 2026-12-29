@@ -28,6 +28,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
 
     public event Action? StatusChanged;
     public event Action? GameFocused;
+    public event Action<Guid, string>? StoreInstallRequested;
     public event Action<Guid, string?>? FaviconChanged;
 
     public static string GameUrl(string raw)
@@ -71,6 +72,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
     private static void NavigateToStart(Session session, string url)
     {
         session.RetriedLiveStart = false;
+        session.LiveRetryDelay = FirstLiveRetry;
         if (session.StartupUrl != url)
         {
             session.RetryAt = null;
@@ -86,6 +88,7 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         var session = await GetSession(accountId);
         Resume(session);
         session.RetriedLiveStart = false;
+        session.LiveRetryDelay = FirstLiveRetry;
         if (ApplyStartupAddress(session, store.ActiveAccount(accountId).Url)) return;
         if (session.RetryAt.HasValue && session.LastAddress is { } address) session.View.CoreWebView2.Navigate(address.AbsoluteUri);
         else session.View.CoreWebView2.Reload();
@@ -517,13 +520,14 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
             core.Settings.IsGeneralAutofillEnabled = false;
             core.Settings.IsZoomControlEnabled = false;
             core.NavigationStarting += (_, e) => e.Cancel = !AllowedNavigation(e.Uri, extensionId);
-            core.NewWindowRequested += (_, e) => OpenRequestedWindow(id, e, extensionId);
+            core.NewWindowRequested += (_, e) => OpenRequestedWindow(id, view, e, extensionId);
             core.WindowCloseRequested += (_, _) =>
             {
                 if (view.FindForm() is { } dialog && dialog != owner && owner.IsHandleCreated)
                     owner.BeginInvoke(() => { if (!dialog.IsDisposed) dialog.Close(); });
             };
             core.DownloadStarting += (_, e) => e.Cancel = true;
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(StoreInstallScript);
         }
         finally { controllerGate.Release(); }
     }
@@ -535,13 +539,55 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
             || extensionId != null && uri.Scheme == "chrome-extension" && uri.Host == extensionId);
     }
 
-    private async void OpenRequestedWindow(Guid id, CoreWebView2NewWindowRequestedEventArgs args, string? extensionId)
+    // Route a store click to the dashboard without enabling host messaging on game pages.
+    private const string InstallRequest = "https://idledeck.local/install-extension";
+    private const string StoreInstallScript = $$"""
+        (() => {
+          if (window !== window.top || location.protocol !== "https:" || location.port) return;
+          const edge = location.hostname === "microsoftedge.microsoft.com";
+          if (!edge && !["chromewebstore.google.com", "chrome.google.com"].includes(location.hostname)) return;
+          window.addEventListener("click", event => {
+            if (!event.isTrusted || event.button !== 0) return;
+            const button = event.target.closest?.('button, [role="button"]');
+            if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") return;
+            const path = location.pathname;
+            const id = path.match(/\/([a-p]{32})\/?$/)?.[1];
+            if (!id || !path.includes("/detail/")) return;
+            const label = button.innerText.trim().replace(/\s+/g, " ");
+            if (edge ? button.id !== "installButton-" + id :
+                !button.matches('[jsname="wQO0od"]') &&
+                !/^(?:usar no chrome|adicionar ao chrome|instalar|add to chrome|install|añadir a chrome|agregar a chrome)$/i.test(label)) return;
+            if (/remov|desinstal|uninstall|quitar|eliminar/i.test(label)) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            window.open("{{InstallRequest}}", "_blank");
+          }, true);
+        })();
+        """;
+
+    private async void OpenRequestedWindow(Guid id, WebView2 source, CoreWebView2NewWindowRequestedEventArgs args, string? extensionId)
     {
         Form? window = null;
         try
         {
             args.Handled = true;
             if (deletingProfiles.Contains(id) || !args.IsUserInitiated || !AllowedNavigation(args.Uri, extensionId)) return;
+            if (args.Uri == InstallRequest)
+            {
+                if (args.OriginalSourceFrameInfo.FrameKind != CoreWebView2FrameKind.MainFrame) return;
+                var url = source.CoreWebView2.Source;
+                // Only use the top-level page address, never a link supplied by page script.
+                StoreLink.Parse(url);
+                owner.BeginInvoke(() =>
+                {
+                    if (disposed || source.IsDisposed || source.CoreWebView2.Source != url) return;
+                    if (source.FindForm() is { } dialog && dialogs.ContainsKey(dialog)) dialog.Close();
+                    if (owner.WindowState == FormWindowState.Minimized) owner.WindowState = FormWindowState.Normal;
+                    owner.Activate();
+                    StoreInstallRequested?.Invoke(id, url);
+                });
+                return;
+            }
             using var deferral = args.GetDeferral();
             var child = await CreateDialog(id, "GhostDeck", new(840, 680), extensionId);
             window = child.Window;

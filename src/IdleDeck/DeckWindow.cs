@@ -72,6 +72,7 @@ internal sealed class DeckWindow : Form
         Activated += (_, _) => view.CoreWebView2?.PostWebMessageAsJson("{\"event\":\"activated\"}");
         workspace.StatusChanged += PublishStatus;
         workspace.GameFocused += () => Reply(new { @event = "gameFocused" });
+        workspace.StoreInstallRequested += (accountId, url) => Reply(new { @event = "storeInstall", accountId, url });
         workspace.FaviconChanged += (id, favicon) =>
         {
             if (dashboardReady) Reply(new { @event = "faviconChanged", id, favicon });
@@ -612,11 +613,21 @@ internal sealed class DeckWindow : Form
         return new { installed };
     }
 
+    private Account[] ExtensionAccounts() => store.State.Accounts.Where(account => !account.Archived)
+        .DistinctBy(account => store.ProfileId(account.Id)).ToArray();
+
+    private string ExtensionAccountLabel(Account account)
+    {
+        var group = store.State.Groups?.FirstOrDefault(item => item.Id == account.GroupId);
+        if (account.Live && group is not null) return AppLanguage.Text("Perfis de lives") + " · " + group.Name;
+        return (group?.Name ?? AppLanguage.Text("Sem grupo")) + " · " + account.Name;
+    }
+
     private async Task<object> ExtensionOverview()
     {
         var entries = new List<(Guid AccountId, ExtensionDetails Item)>();
         var failures = new List<ExtensionFailure>();
-        foreach (var account in store.State.Accounts.Where(account => !account.Archived).ToArray())
+        foreach (var account in ExtensionAccounts())
         {
             try
             {
@@ -624,7 +635,7 @@ internal sealed class DeckWindow : Form
             }
             catch (Exception error) when (error is COMException or InvalidOperationException or IOException or UnauthorizedAccessException)
             {
-                failures.Add(new(account.Name, ExtensionProblem(error)));
+                failures.Add(new(ExtensionAccountLabel(account), ExtensionProblem(error)));
             }
         }
 
@@ -731,7 +742,7 @@ internal sealed class DeckWindow : Form
             throw new ArgumentException("Escolha se a extensão deve ficar ativada.");
         var enabled = value.GetBoolean();
         var all = ReadString(payload, "target") == "all";
-        var accounts = all ? store.State.Accounts.Where(account => !account.Archived).DistinctBy(a => store.ProfileId(a.Id)).ToArray() : [store.ActiveAccount(Id(payload))];
+        var accounts = all ? ExtensionAccounts() : [store.ActiveAccount(Id(payload))];
         CheckExtensionBusy();
         extensionBusy = true;
         try
@@ -747,7 +758,7 @@ internal sealed class DeckWindow : Form
                 }
                 catch (Exception error) when (error is COMException or InvalidOperationException or IOException or UnauthorizedAccessException)
                 {
-                    failures.Add(new(account.Name, ExtensionProblem(error)));
+                    failures.Add(new(ExtensionAccountLabel(account), ExtensionProblem(error)));
                 }
             }
             return new { failures };
@@ -761,13 +772,25 @@ internal sealed class DeckWindow : Form
         if (extensionBusy) throw new InvalidOperationException("Aguarde a operação de extensões em andamento.");
     }
 
+    private Account[] InstallTargets(JsonElement payload)
+    {
+        if (!payload.TryGetProperty("targets", out var ids))
+        {
+            var target = ReadString(payload, "target");
+            return target == "all" ? ExtensionAccounts() : [store.ActiveAccount(ParseId(target))];
+        }
+        if (ids.ValueKind != JsonValueKind.Array || ids.GetArrayLength() == 0)
+            throw new ArgumentException("Selecione pelo menos uma conta.");
+        return ids.EnumerateArray()
+            .Select(id => id.ValueKind == JsonValueKind.String && id.TryGetGuid(out var value)
+                ? value : throw new ArgumentException("Escolha uma conta válida."))
+            .Distinct().Select(store.ActiveAccount).DistinctBy(account => store.ProfileId(account.Id)).ToArray();
+    }
+
     private async Task<object> Install(JsonElement payload)
     {
         var link = StoreLink.Parse(ReadString(payload, "url"));
-        var target = ReadString(payload, "target");
-        var accounts = target == "all"
-            ? store.State.Accounts.Where(account => !account.Archived).DistinctBy(a => store.ProfileId(a.Id)).ToArray()
-            : [store.ActiveAccount(ParseId(target))];
+        var accounts = InstallTargets(payload);
         if (accounts.Length == 0) throw new InvalidOperationException("Adicione uma conta antes de instalar uma extensão.");
 
         CheckExtensionBusy();
@@ -806,7 +829,7 @@ internal sealed class DeckWindow : Form
                 }
                 catch (Exception error) when (error is InvalidOperationException or COMException or IOException or UnauthorizedAccessException)
                 {
-                    failures.Add(new(account.Name, error is InvalidOperationException ? error.Message
+                    failures.Add(new(ExtensionAccountLabel(account), error is InvalidOperationException ? error.Message
                         : AppLanguage.Text("O navegador integrado não conseguiu instalar a extensão ({0}).", error.HResult.ToString("X8"))));
                 }
             }

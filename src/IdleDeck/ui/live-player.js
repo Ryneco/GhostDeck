@@ -12,6 +12,30 @@
   const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
   let current;
   let selecting = false;
+  let lastInteraction = -Infinity;
+  function noteInteraction(event) {
+    if (event.isTrusted) lastInteraction = performance.now();
+  }
+  window.addEventListener("pointerdown", noteInteraction, true);
+  window.addEventListener("keydown", noteInteraction, true);
+
+  function channelOffline() {
+    // Twitch may play a trailer or the latest recording while the channel is offline.
+    // Inspect only the channel status or player, never chat or recommendations.
+    if (twitch) return !!document.querySelector(".channel-status-info--offline")?.getClientRects().length;
+    const badges = document.querySelectorAll('[class~="group/frame"] > .pointer-events-none, [data-testid="offline-banner"]');
+    return [...badges].some(badge => badge.getClientRects().length &&
+      /^(?:off[ -]?line|fora do ar|desconectado|sin conexión)$/i.test(badge.textContent.trim()));
+  }
+
+  function busyWithPage() {
+    if (performance.now() - lastInteraction < 30000 ||
+        document.activeElement?.matches('input, textarea, [contenteditable="true"]')) return true;
+    // Kick's passive cookie banner is also a dialog. Leave its preferences untouched.
+    return [...document.querySelectorAll('dialog[open], [role="dialog"], [aria-modal="true"], input[type="password"]')]
+      .some(node => node.id !== "onetrust-banner-sdk" &&
+        node.checkVisibility({ visibilityProperty: true, opacityProperty: true }));
+  }
 
   function videoState(video) {
     if (!video) {
@@ -72,7 +96,7 @@
     const button = document.querySelector(settings);
     if (!button || button.getAttribute("aria-expanded") === "true" ||
         document.activeElement?.matches('input, textarea, [contenteditable="true"]') ||
-        document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"][data-state="open"], [data-a-target="player-settings-menu"]')) return;
+        document.querySelector('[role="dialog"][aria-modal="true"]:not(#onetrust-banner-sdk), [role="menu"][data-state="open"], [data-a-target="player-settings-menu"]')) return;
     let menu;
     try {
       if (twitch) {
@@ -105,8 +129,7 @@
     }
   }
 
-  async function update() {
-    const video = channelVideo();
+  async function update(video) {
     if (!video || video.ended || video.error) { current = null; return; }
     if (current?.video !== video || current.src !== video.currentSrc || current.path !== location.pathname) {
       current = { video, src: video.currentSrc, path: location.pathname, target: 0, next: 0, attempts: 0, started: false };
@@ -193,17 +216,29 @@
     } catch { return null; }
   };
 
-  window[Symbol.for("GhostDeck.liveStatus")] = ({ channel, autoClaim } = {}) => {
+  window[Symbol.for("GhostDeck.liveStatus")] = ({ channel, autoClaim, background } = {}) => {
     if (channel && location.pathname.replace(/\/$/, "").toLowerCase() !== channel) return null;
-    refresh();
+    const offline = channelOffline();
     const video = channelVideo();
-    const state = videoState(video);
+    if (offline) {
+      current = null;
+      if (background && video && !video.paused) video.pause();
+    } else refreshVideo(video);
+    let state = offline ? "offline" : videoState(video);
+    if (current && state === "playing") {
+      if (current.position !== video.currentTime) {
+        current.position = video.currentTime;
+        current.advancedAt = performance.now();
+      } else if (performance.now() - current.advancedAt > 25000) state = "buffering";
+    }
     const playing = state === "playing";
-    return { state, signedIn: signedIn(), height: video?.videoHeight ?? 0, target: current?.target ?? 0,
+    return { state, signedIn: signedIn(), height: offline ? 0 : video?.videoHeight ?? 0, target: current?.target ?? 0,
+      retryBlocked: !playing && busyWithPage(),
       playing, audio: !!video && !video.muted && video.volume > 0,
       points: balance(), bonus: bonusAvailable(playing && autoClaim === true) };
   };
-  const refresh = () => { void update().catch(() => { /* Retry when controls are ready. */ }); };
+  const refreshVideo = video => { void update(video).catch(() => { /* Retry when controls are ready. */ }); };
+  const refresh = () => { if (!channelOffline()) refreshVideo(channelVideo()); };
   document.addEventListener("loadedmetadata", refresh, true);
   document.addEventListener("playing", refresh, true);
   // The native status tick already updates the player, including hidden WebViews.

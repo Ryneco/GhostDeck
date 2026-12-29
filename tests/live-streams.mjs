@@ -72,6 +72,75 @@ function playerPage(twitch) {
   </script>`;
 }
 
+export async function testLiveReturn({ client, click, value, until, deck, findTarget, DebugPage }) {
+  const pages = [];
+  try {
+    await click("#library [data-section=lives]");
+    for (const twitch of [true, false]) {
+      const url = twitch ? "https://www.twitch.tv/ghostdeck_return" : "https://kick.com/ghostdeck-return";
+      await until(() => client.evaluate("!document.querySelector('#open-live').disabled"), "previous tab started");
+      await click("#live-add");
+      await value("#live-channel", url);
+      await click("#open-live");
+      await until(() => client.evaluate("!document.querySelector('#live-dialog').open"), "channel added");
+      const account = (await deck("state")).accounts.at(-1);
+      const target = await findTarget("Perfis", (_, page) => !pages.some(p => p.url === page.webSocketDebuggerUrl), "profile");
+      const player = new DebugPage(target.webSocketDebuggerUrl);
+      const tab = { url: target.webSocketDebuggerUrl, player, id: account.id, loads: 0 };
+      pages.push(tab);
+      const fixtureUrl = url + "?test=return";
+      await until(() => player.evaluate("location.href !== 'about:blank' && document.readyState === 'complete'").catch(() => false), "initial page");
+      player.socket.addEventListener("message", ({ data }) => {
+        const { method, params } = JSON.parse(data);
+        if (method !== "Fetch.requestPaused") return;
+        tab.loads++;
+        void player.command("Fetch.fulfillRequest", {
+          requestId: params.requestId, responseCode: 200,
+          responseHeaders: [{ name: "Content-Type", value: "text/html" }],
+          body: Buffer.from(playerPage(twitch) + (!twitch && tab.loads > 1
+            ? '<div id="onetrust-banner-sdk" role="dialog" aria-modal="true">Cookies</div>' : "")).toString("base64")
+        }).catch(error => player.errors.push(error.message));
+      });
+      await player.command("Fetch.enable", { patterns: [{ urlPattern: url + "*test=return", resourceType: "Document" }] });
+      await player.command("Page.navigate", { url: fixtureUrl });
+      await until(() => player.evaluate("window.chosen && !video.paused && document.hidden"), "initial background playback", 25000);
+    }
+    const [twitch, kick] = pages;
+    const check = (tab, state) => client.evaluate(`gameStatus.get("${tab.id}")?.playback?.state === "${state}"`);
+    await twitch.player.evaluate(`document.body.insertAdjacentHTML("beforeend", '<span class="channel-status-info--offline">Offline</span>')`);
+    await until(() => check(twitch, "offline"), "Twitch recording recognized as offline");
+    assert.ok(await twitch.player.evaluate("video.paused"));
+    await twitch.player.evaluate(`document.querySelector(".channel-status-info--offline").remove()`);
+    await until(() => check(twitch, "playing"), "live returned without navigation");
+    assert.equal(twitch.loads, 1);
+    await click("#live-claim");
+    await until(() => twitch.player.evaluate("window.claims === 1"), "Twitch bonus enabled");
+    await twitch.player.evaluate(`video.pause(); Object.defineProperty(video, "ended", {value:true})`);
+    await kick.player.evaluate(`video.remove(); document.body.insertAdjacentHTML("beforeend",
+      '<div class="group/frame"><div class="pointer-events-none">OFFLINE</div></div><div id="onetrust-banner-sdk" role="dialog" aria-modal="true">Cookies</div><dialog open><input type="password"></dialog>')`);
+    await until(() => check(twitch, "ended"), "Twitch stream ended");
+    await until(() => check(kick, "offline"), "Kick stream offline");
+    assert.equal(await kick.player.evaluate("window[Symbol.for('GhostDeck.liveStatus')]().retryBlocked"), true);
+    await click("#library [data-section=games]");
+    await until(() => twitch.loads === 2, "automatic channel reload in background", 65000);
+    await until(() => twitch.player.evaluate("window.chosen === '160p' && window.claims === 1 && !video.paused && !video.muted").catch(() => false), "audio, quality and bonus restored");
+    assert.equal(kick.loads, 1, "login dialog protected");
+    await kick.player.evaluate("document.querySelector('dialog').remove()");
+    assert.equal(await kick.player.evaluate("window[Symbol.for('GhostDeck.liveStatus')]().retryBlocked"), false, "cookie banner allows retry");
+    await until(() => kick.loads === 2, "automatic Kick return", 18000);
+    await until(() => kick.player.evaluate("window.chosen === '140p' && !video.paused && !video.muted").catch(() => false), "Kick audio and quality restored");
+    for (const tab of pages) {
+      await until(() => check(tab, "playing"), "live playing again");
+      assert.ok(await client.evaluate(`gameStatus.get("${tab.id}").muted`));
+      assert.equal(tab.loads, 2);
+      assert.deepEqual(tab.player.errors, []);
+    }
+    console.log("PASS Twitch and Kick return after offline/ended, hidden playback, login protection, mute, quality and bonus");
+  } finally {
+    for (const tab of pages) tab.player.socket.close();
+  }
+}
+
 export async function testLives({ client, click, value, until, deck, screenshot, findTarget, DebugPage }) {
   async function openDialog() {
     await click("#library [data-section=lives]");

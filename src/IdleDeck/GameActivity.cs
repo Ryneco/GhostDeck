@@ -17,6 +17,8 @@ internal sealed partial class GameWorkspace
     private static readonly TimeSpan ProbeInterval = TimeSpan.FromSeconds(25);
     private static readonly TimeSpan BackgroundMemoryDelay = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan RendererSampleInterval = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan FirstLiveRetry = TimeSpan.FromSeconds(45);
+    private DateTimeOffset nextLiveReload;
     private readonly CancellationTokenSource lifetime = new();
     private readonly HttpClient healthClient = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     {
@@ -41,6 +43,8 @@ internal sealed partial class GameWorkspace
         public bool ReadingPlayback { get; set; }
         public DateTimeOffset? LiveWarmupStart { get; set; }
         public bool RetriedLiveStart { get; set; }
+        public DateTimeOffset? LiveRetryAt { get; set; }
+        public TimeSpan LiveRetryDelay { get; set; } = FirstLiveRetry;
         public string? StartupUrl { get; set; }
         public Uri? LastAddress { get; set; }
         public string? Favicon { get; set; }
@@ -86,6 +90,7 @@ internal sealed partial class GameWorkspace
             session.Playback = null;
             if (session.Live)
             {
+                session.LiveRetryAt = null;
                 session.LiveWarmupStart = LiveChannel.MatchesChannel(address, session.StartupUrl)
                     ? DateTimeOffset.UtcNow : null;
                 PlaceSession(session.Id, session);
@@ -390,26 +395,56 @@ internal sealed partial class GameWorkspace
         session.View.CoreWebView2.Navigate(address.AbsoluteUri);
     }
 
+    private bool RetryLive(Session session, LivePlayback? playback, LivePlayback? previous)
+    {
+        // An HTTP 200 channel page can stay offline long after the broadcast resumes.
+        // Keep this separate from network failures and never retry a paused player.
+        // A missed sample must neither trigger a reload nor restart the countdown.
+        if (playback is null) return false;
+        if (playback.State is not ("offline" or "ended" or "missing" or "error" or "buffering" or "shell"))
+        {
+            session.LiveRetryAt = null;
+            if (playback.Playing && previous?.Playing == true)
+                session.LiveRetryDelay = FirstLiveRetry;
+            return false;
+        }
+        var now = DateTimeOffset.UtcNow;
+        session.LiveRetryAt ??= now + session.LiveRetryDelay;
+        if (playback.RetryBlocked || previous is null || now < nextLiveReload) return false;
+        var stalledStart = playback.State == "shell" && previous.State == "shell" && !session.RetriedLiveStart &&
+            session.LiveWarmupStart is { } start && now - start >= TimeSpan.FromSeconds(20) &&
+            session.Window is null && !placements.ContainsKey(session.Id);
+        if (!stalledStart && now < session.LiveRetryAt) return false;
+        var core = session.View.CoreWebView2;
+        if (!Uri.TryCreate(core.Source, UriKind.Absolute, out var url) || !LiveChannel.MatchesChannel(url, session.StartupUrl))
+            return false;
+
+        // Stagger channels and back off to one page reload every three minutes.
+        nextLiveReload = now.AddSeconds(5);
+        session.LiveRetryAt = null;
+        session.RetriedLiveStart = true;
+        if (!stalledStart && session.LiveRetryDelay < TimeSpan.FromMinutes(3))
+            session.LiveRetryDelay *= 2;
+        core.Reload();
+        return true;
+    }
+
     private async Task ReadPlayback(Session session)
     {
         session.ReadingPlayback = true;
         var navigation = session.NavigationId;
         try
         {
-            var playback = await LiveChannel.ReadAsync(session.View.CoreWebView2, session.StartupUrl, store.LiveGroup(session.Id)?.AutoClaim == true);
+            var background = session.Window is null && !placements.ContainsKey(session.Id);
+            var playback = await LiveChannel.ReadAsync(session.View.CoreWebView2, session.StartupUrl,
+                store.LiveGroup(session.Id)?.AutoClaim == true, background);
             if (session.Closing || session.View.IsDisposed || session.NavigationId != navigation || session.Pausing || session.Paused) return;
             var previous = session.Playback;
             session.Playback = playback;
-            if (playback?.State == "shell" && previous?.State == "shell" && !session.RetriedLiveStart &&
-                session.LiveWarmupStart is { } start && DateTimeOffset.UtcNow - start >= TimeSpan.FromSeconds(20) &&
-                session.Window is null && !placements.ContainsKey(session.Id))
-            {
-                session.RetriedLiveStart = true;
-                session.View.CoreWebView2.Reload();
-                return;
-            }
+            if (RetryLive(session, playback, previous)) return;
             // Wait for a second playback sample so a quality change can finish before hiding the view.
-            if (session.LiveWarmupStart.HasValue && playback?.Playing == true && previous?.Playing == true)
+            if (session.LiveWarmupStart.HasValue && (playback?.Playing == true && previous?.Playing == true ||
+                playback?.State == "offline" && previous?.State == "offline"))
             {
                 session.LiveWarmupStart = null;
                 PlaceSession(session.Id, session);

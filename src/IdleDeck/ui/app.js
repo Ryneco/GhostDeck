@@ -66,6 +66,14 @@ let gameFpsLimit = 60;
 let closeAction = "confirm";
 
 bridge?.addEventListener("message", ({ data }) => {
+  if (data.event === "storeInstall") {
+    if (!accountsById.has(data.accountId)) return toast(t("Escolha uma conta válida."));
+    if ($(".install-target").disabled) return toast(t("Aguarde a operação de extensões em andamento."));
+    $("#store-link").value = data.url;
+    $("#install-result").hidden = true;
+    void showExtensions(data.accountId).catch(error => toast(t(error.message)));
+    return;
+  }
   if (data.event === "faviconChanged") {
     if (!accountsById.has(data.id)) return;
     if (data.favicon) favicons.set(data.id, data.favicon);
@@ -673,23 +681,87 @@ function renderLayout(updateAccounts = true) {
   schedulePlacement();
 }
 
-function renderInstallTargets(preferred = $("#install-target input:checked")?.value) {
-  const accounts = activeAccounts();
-  $("#extension-tools").hidden = accounts.length === 0;
-  $("#empty-extensions").hidden = !ready || accounts.length > 0;
-  const targets = [{ id: "all", name: t("Todas as contas") }, ...accounts];
-  const selected = targets.some((item) => item.id === preferred) ? preferred : accounts[0]?.id;
-  $("#install-target").replaceChildren(...targets.map(({ id, name }) => {
-    const label = element("label", "install-chip");
-    const input = element("input", "sr-only");
-    input.type = "radio";
-    input.name = "target";
-    input.value = id;
-    input.checked = id === selected;
-    input.required = true;
-    label.append(input, element("span", "", name));
-    return label;
-  }));
+function extensionGroups() {
+  const groups = new Map(snapshot.groups.map(group => [group.id, { name: group.name, accounts: [] }]));
+  groups.set("", { name: t("Sem grupo"), accounts: [] });
+  for (const account of activeAccounts()) groups.get(accountGroupId(account)).accounts.push(account);
+  // Live channels share a WebView2 profile. Use one representative per profile.
+  const lives = { name: t("Perfis de lives"), accounts: [] };
+  for (const group of snapshot.groups.filter(liveGroup)) {
+    const [channel] = groups.get(group.id).accounts;
+    if (channel) lives.accounts.push({ ...channel, name: group.name });
+    groups.delete(group.id);
+  }
+  return [...groups.values(), lives].filter(group => group.accounts.length);
+}
+
+function installChoice(name, value, style) {
+  const label = element("label", style);
+  const input = element("input");
+  input.type = "checkbox";
+  input.value = value;
+  label.append(input, element("span", "", name));
+  return label;
+}
+
+function syncInstallTargets() {
+  const root = $("#install-target");
+  function update(scope, checkbox) {
+    const total = scope.querySelectorAll('input[name="target"]').length;
+    const selected = scope.querySelectorAll('input[name="target"]:checked').length;
+    checkbox.checked = selected > 0 && selected === total;
+    checkbox.indeterminate = selected > 0 && selected < total;
+    return { total, selected };
+  }
+  for (const group of root.querySelectorAll(".install-group"))
+    update(group, group.querySelector(".install-group-label input"));
+  const { selected, total } = update(root, root.querySelector('input[value="all"]'));
+  setText($("#install-count"), t("{0} de {1} selecionadas", selected, total));
+  $("#install-submit").disabled = !selected || $(".install-target").disabled;
+}
+
+$("#install-target").addEventListener("change", event => {
+  const input = event.target;
+  if (!input.name) {
+    const scope = input.closest(".install-group") ?? event.currentTarget;
+    for (const target of scope.querySelectorAll('input[name="target"]')) target.checked = input.checked;
+  }
+  syncInstallTargets();
+});
+
+function renderInstallTargets(preferred) {
+  const root = $("#install-target");
+  const groups = extensionGroups();
+  $("#extension-tools").hidden = !groups.length;
+  $("#empty-extensions").hidden = !ready || groups.length > 0;
+  const selected = new Set([...root.querySelectorAll('input[name="target"]:checked')].map(input => input.value));
+  const current = accountsById.get(preferred);
+  const header = element("div", "install-summary");
+  const count = element("output");
+  count.id = "install-count";
+  header.append(installChoice(t("Todas as contas"), "all", "install-all"), count);
+  const list = element("div", "install-groups");
+  for (const group of groups) {
+    const row = element("div", "install-group");
+    const toggle = installChoice(group.name, "group", "install-group-label");
+    toggle.title = t("Selecionar todo o grupo {0}", group.name);
+    const chips = element("div", "extension-chips");
+    chips.setAttribute("role", "group");
+    chips.setAttribute("aria-label", group.name);
+    for (const account of group.accounts) {
+      const chip = installChoice(account.name, account.id, "install-chip");
+      const input = chip.firstElementChild;
+      input.name = "target";
+      input.checked = preferred === undefined ? selected.has(account.id)
+        : current?.live ? account.groupId === current.groupId : account.id === preferred;
+      chip.title = account.live ? account.name : account.name + " · " + localHost(account.url);
+      chips.append(chip);
+    }
+    row.append(toggle, chips);
+    list.append(row);
+  }
+  root.replaceChildren(header, list);
+  syncInstallTargets();
 }
 
 function renderSessionCount() {
@@ -706,7 +778,7 @@ function applySnapshot(data) {
   groupsById = new Map(snapshot.groups.map((group) => [group.id, group]));
   accountList = snapshot.accounts.filter((account) => !account.archived);
   accountsById = new Map(accountList.map((account) => [account.id, account]));
-  renderInstallTargets();
+  if ($("#extensions-dialog").open) renderInstallTargets();
   const activeIds = new Set(accountsById.keys());
   const knownIds = new Set(snapshot.accounts.map((account) => account.id));
   const order = layout.tabOrder.filter((id) => knownIds.has(id));
@@ -725,7 +797,7 @@ function applySnapshot(data) {
 }
 
 async function showExtensions(accountId) {
-  renderInstallTargets(accountId || selectedGame);
+  renderInstallTargets(accountId || selectedGame || activeAccounts()[0]?.id);
   showExtensionIssues([]);
   await showDialog($("#extensions-dialog"));
   await refreshExtensions(true);
@@ -1310,10 +1382,18 @@ function extensionRow(extension) {
   }
   identity.append(mark, label);
 
-  const chips = element("div", "extension-chips");
-  chips.setAttribute("role", "group");
-  chips.setAttribute("aria-label", t("Contas com {0}", extension.name));
+  const groups = element("div", "extension-groups");
+  groups.setAttribute("role", "group");
+  groups.setAttribute("aria-label", t("Contas com {0}", extension.name));
+  let chips;
+  let previous;
   for (const profile of extension.profiles) {
+    if (profile.group !== previous) {
+      previous = profile.group;
+      chips = element("div", "extension-chips");
+      chips.append(element("span", "extension-group-name", profile.group.name));
+      groups.append(chips);
+    }
     const toggle = extensionControl(extension, "toggleExtension", "", "quiet", null, profile.accountId);
     toggle.classList.add("extension-chip");
     toggle.title = profile.title;
@@ -1329,7 +1409,7 @@ function extensionRow(extension) {
   bulk.dataset.enabled = String(!anyEnabled);
   bulk.title = t("Aplica às contas em que a extensão está instalada");
   tools.append(bulk, extensionControl(extension, "manageExtension", t("Gerenciar"), "quiet", "settings"));
-  row.append(identity, chips, tools);
+  row.append(identity, groups, tools);
   return row;
 }
 
@@ -1429,17 +1509,20 @@ async function refreshExtensions(showLoading = false) {
   try {
     const { installed, failures } = await invoke("extensionOverview");
     if (load !== extensionLoad || !$("#extensions-dialog").open) return;
-    const accounts = new Map(activeAccounts().map((account) => [account.id, account]));
-    const groups = new Map(snapshot.groups.map((group) => [group.id, group.name]));
-    extensionOverview = installed.map((extension) => ({
-      ...extension,
-      profiles: extension.profiles.flatMap((profile) => {
-        const account = accounts.get(profile.accountId);
-        if (!account) return [];
-        const context = [groups.get(account.groupId), localHost(account.url)].filter(Boolean).join(" · ");
-        return [{ ...profile, accountName: account.name, context, title: `${account.name} · ${context}` }];
-      })
-    })).filter((extension) => extension.profiles.length);
+    const groups = extensionGroups();
+    extensionOverview = installed.map(extension => {
+      const installedById = new Map(extension.profiles.map(profile => [profile.accountId, profile]));
+      const profiles = [];
+      for (const group of groups) {
+        for (const account of group.accounts) {
+          const profile = installedById.get(account.id);
+          if (!profile) continue;
+          const context = account.live ? group.name : group.name + " · " + localHost(account.url);
+          profiles.push({ ...profile, group, accountName: account.name, context, title: account.name + " · " + context });
+        }
+      }
+      return { ...extension, profiles };
+    }).filter(extension => extension.profiles.length);
     const rows = extensionOverview.map(extensionRow);
     list.replaceChildren(...(rows.length ? rows : [element("p", "list-empty", t("Nenhuma extensão instalada."))]));
     setText(count, rows.length);
@@ -1471,13 +1554,13 @@ function showInstallResult(result) {
   output.hidden = false;
 }
 
-async function runInstall(url, target) {
+async function runInstall(url, targets) {
   const output = $("#install-result");
   try {
     output.classList.remove("is-error");
     output.textContent = t("Baixando e verificando a extensão…");
     output.hidden = false;
-    const response = await invoke("install", { url, target });
+    const response = await invoke("install", { url, targets });
     showInstallResult(response);
     await Promise.all([refreshExtensions(), refreshShortcuts(true)]);
     return response;
@@ -1976,7 +2059,8 @@ function livePlaybackLabel(playback) {
     case "shell":
     case "buffering": return t("Carregando vídeo…");
     case "error": return t("Erro no vídeo");
-    case "ended": return t("Vídeo encerrado");
+    case "offline":
+    case "ended": return t("Aguardando live");
     case "missing": return t("Aguardando vídeo");
     default: return t("Conferindo…");
   }
@@ -2132,11 +2216,17 @@ $("#install-form").addEventListener("submit", async (event) => {
   const form = new FormData(event.currentTarget);
   const submit = $("#install-submit");
   if (submit.disabled) return;
+  const targets = form.getAll("target");
+  if (!targets.length) return;
   submit.disabled = true;
+  $(".install-target").disabled = true;
   try {
-    const result = await runInstall(form.get("url"), form.get("target"));
+    const result = await runInstall(form.get("url"), targets);
     if (result && (result.installed || result.existing) && !result.failures.length) $("#store-link").value = "";
-  } finally { submit.disabled = false; }
+  } finally {
+    $(".install-target").disabled = false;
+    syncInstallTargets();
+  }
 });
 
 const resizeObserver = new ResizeObserver(() => {

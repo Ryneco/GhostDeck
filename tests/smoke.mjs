@@ -256,7 +256,103 @@ async function add(name, url, groupId) {
 
 const log = (message) => console.log(`PASS ${message}`);
 try {
-  if (process.argv.includes("--counts")) {
+  if (process.argv.includes("--store-window")) {
+    await start();
+    const pageUrl = base + "?account=store";
+    await add("Loja", pageUrl);
+    const target = await findTarget("Perfis", url => url === pageUrl, "game with store link");
+    const source = new DebugPage(target.webSocketDebuggerUrl);
+    const press = async (page, selector) => {
+      const point = await page.evaluate(`(() => {
+        const button = document.querySelector(${JSON.stringify(selector)});
+        button.scrollIntoView({ block: "center" });
+        const rect = button.getBoundingClientRect();
+        return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+      })()`);
+      for (const type of ["mousePressed", "mouseReleased"])
+        await page.command("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+    };
+    const url = "https://chromewebstore.google.com/detail/hunt-analyser-idle-games/kkcpbkmamhdfphlnhkpjdhlakkaocknl";
+    try {
+      await source.evaluate(`document.body.innerHTML = '<a id="invalid" href="https://idledeck.local/install-extension" target="_blank">Teste</a>'`);
+      await press(source, "#invalid");
+      await sleep(300);
+      assert.ok(await client.evaluate("!document.querySelector('#extensions-dialog').open"), "ordinary pages cannot request installation");
+      await source.evaluate(`document.body.innerHTML = '<a id="store" href="${url}" target="_blank">Loja</a>'`);
+      await press(source, "#store");
+      const popup = await findTarget("Perfis", address => address.startsWith(url), "Chrome Web Store popup");
+      const storePage = new DebugPage(popup.webSocketDebuggerUrl);
+      try {
+        const selector = 'button[jsname="wQO0od"]:not(:disabled)';
+        await until(() => storePage.evaluate(`!!document.querySelector('${selector}')`), "store install button", 30000);
+        await add("Outra conta", base + "?account=other");
+        await press(storePage, selector);
+        await until(() => client.evaluate("document.querySelector('#extensions-dialog').open"), "store opens GhostDeck installer");
+      } finally { storePage.socket.close(); }
+      const [original] = (await deck("state")).accounts;
+      assert.equal(await client.evaluate("document.querySelector('#store-link').value"), url);
+      assert.deepEqual(await client.evaluate("new FormData(document.querySelector('#install-form')).getAll('target')"), [original.id]);
+      assert.equal((await deck("extensions", { id: original.id })).installed.length, 0);
+      await sleep(250);
+      await screenshot("store-window.png");
+      await click("#install-submit");
+      await until(() => client.evaluate("!document.querySelector('#install-submit').disabled"), "store install confirmed", 65000);
+      assert.match(await client.evaluate("document.querySelector('#install-result').textContent"), /instalada em 1 conta/u);
+      assert.ok((await deck("extensions", { id: original.id })).installed.some(item => item.id === url.split("/").at(-1)));
+      log("real Chrome store popup forwards to original account and waits for confirmation");
+    } finally { source.socket.close(); }
+  } else if (process.argv.includes("--extension-targets")) {
+    await start();
+    await add("Avulsa", `${base}?account=solo`);
+    const a = await addGroup("Exploração");
+    await add("Rynex", `${base}?account=alpha`, a.id);
+    await add("Dwight", `${base}?account=beta`, a.id);
+    const b = await addGroup("Farm");
+    await add("Rynex", `${base}?account=gamma`, b.id);
+    const [solo, alpha, beta, gamma] = (await deck("state")).accounts;
+    await click("#detail-extensions");
+    await until(() => client.evaluate("document.querySelector('#extensions-dialog').open"), "open installer");
+    const selected = () => client.evaluate("new FormData(document.querySelector('#install-form')).getAll('target')");
+    const all = '#install-target input[value="all"]';
+    const check = account => click(`#install-target input[value="${account.id}"]`);
+    assert.deepEqual(await selected(), [gamma.id]);
+    assert.deepEqual(await client.evaluate("[...document.querySelectorAll('.install-group-label')].map(n => n.textContent)"),
+      ["Exploração", "Farm", "Sem grupo"]);
+    await click(all);
+    assert.deepEqual(await selected(), [alpha.id, beta.id, gamma.id, solo.id]);
+    await click(all);
+    assert.deepEqual(await selected(), []);
+    assert.ok(await client.evaluate("document.querySelector('#install-submit').disabled"));
+    await click(".install-group-label input");
+    assert.deepEqual(await selected(), [alpha.id, beta.id]);
+    await check(beta);
+    await check(gamma);
+    assert.ok(await client.evaluate("document.querySelector('.install-group-label input').indeterminate && document.querySelector('.install-all input').indeterminate"));
+    await client.evaluate("invoke('state').then(applySnapshot)");
+    assert.deepEqual(await selected(), [alpha.id, gamma.id]);
+    await screenshot("extension-targets.png");
+    await client.evaluate("applyTheme('light')");
+    await sleep(300);
+    await screenshot("extension-targets-light.png");
+    await client.evaluate("applyTheme('dark')");
+    log("group and global selection, repeated names, empty selection and state refresh");
+    const url = "https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh";
+    await assert.rejects(deck("install", { url, targets: [] }), /Selecione pelo menos uma conta/);
+    await value("#store-link", url);
+    await click("#install-submit");
+    await until(() => client.evaluate("!document.querySelector('#install-submit').disabled"), "multi-account install", 65000);
+    assert.match(await client.evaluate("document.querySelector('#install-result').textContent"), /instalada em 2 contas/u);
+    const installed = async () => JSON.parse(await readFile(join(data, "contas.json"), "utf8")).extensions.map(item => item.accountId);
+    assert.deepEqual(await installed(), [alpha.id, gamma.id]);
+    assert.deepEqual(await client.evaluate("[...document.querySelectorAll('.extension-group-name')].map(n => n.textContent)"), ["Exploração", "Farm"]);
+    await screenshot("extensions-by-group.png");
+    await click(all);
+    await value("#store-link", url);
+    await click("#install-submit");
+    await until(() => client.evaluate("!document.querySelector('#install-submit').disabled"), "all accounts install", 65000);
+    assert.deepEqual((await installed()).sort(), [solo.id, alpha.id, beta.id, gamma.id].sort());
+    log("extension installed only in selected accounts, then in all remaining accounts");
+  } else if (process.argv.includes("--counts")) {
     process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP *.twitch.tv ~NOTFOUND, MAP kick.com ~NOTFOUND"';
     const checkCounts = (text) => until(() => client.evaluate(`document.querySelector("#session-count").textContent === ${JSON.stringify(text)}`), text);
     await start();
@@ -264,15 +360,41 @@ try {
     await add("Artemis", `${base}?account=alpha`);
     await checkCounts("1 jogo aberto · 0 lives abertas");
     await click("#library [data-section=lives]");
+    const checkLiveModes = async (empty) => {
+      const modes = await client.evaluate(`[...document.querySelectorAll(".view-modes .mode-button")].map(button => [
+        button.dataset.action, button.disabled, getComputedStyle(button).cursor, getComputedStyle(button.querySelector(".icon")).cursor
+      ])`);
+      const cursor = empty ? "default" : "pointer";
+      assert.deepEqual(modes, [
+        ["ecoMode", false, "pointer", "pointer"],
+        ["singleMode", empty, cursor, cursor],
+        ["gridMode", empty, cursor, cursor]
+      ]);
+    };
+    await checkLiveModes(true);
     for (const channel of ["ghostdeck_test", "kick.com/ghostdeck-test"]) {
       await click("#live-add");
       await value("#live-channel", channel);
       await click("#open-live");
       await until(() => client.evaluate("!document.querySelector('#live-dialog').open"), "channel saved");
       await checkCounts(channel.includes("/") ? "1 jogo aberto · 2 lives abertas" : "1 jogo aberto · 1 live aberta");
+      await checkLiveModes(false);
     }
+    const populatedProfile = await client.evaluate("selectedGroup");
+    await addGroup("Perfil vazio");
+    await checkLiveModes(true);
+    await click(`.group-title[data-group-id="${populatedProfile}"]`);
+    await checkLiveModes(false);
+    log("view mode buttons and icons use the correct cursor in empty and populated profiles");
     await click("#library [data-section=games]");
     await checkCounts("1 jogo aberto · 2 lives abertas");
+    await click("#detail-extensions");
+    await until(() => client.evaluate("document.querySelector('#extensions-dialog').open"), "mixed installation targets");
+    assert.deepEqual(await client.evaluate("[...document.querySelectorAll('.install-chip')].map(n => n.textContent)"), ["Artemis", "Lives"]);
+    await click("#install-target input[value=all]");
+    assert.equal(await client.evaluate("new FormData(document.querySelector('#install-form')).getAll('target').length"), 2);
+    await click("#extensions-dialog [data-action=close]");
+    log("channels with a shared login have a single extension target");
     await add("Orion", `${base}?account=beta`);
     await checkCounts("2 jogos abertos · 2 lives abertas");
     await click(".desk-tab.active [data-action=deleteAccount]");
@@ -328,6 +450,23 @@ try {
     await click("#perform-confirmed");
     await until(() => client.evaluate("!document.querySelector('#group-dialog').open && !document.querySelector('#confirm-action-dialog').open"), "group removed");
     log("game group validation, editing and deletion labels");
+    await click("#library [data-section=lives]");
+    await click(`.group-title[data-group-id="${populatedProfile}"]`);
+    for (const remaining of [1, 0]) {
+      await click(".desk-tab.active [data-action=deleteAccount]");
+      await until(() => client.evaluate("document.querySelector('#confirm-action-dialog').open"), "remove test stream");
+      await click("#perform-confirmed");
+      await until(() => client.evaluate(`!document.querySelector('#confirm-action-dialog').open &&
+        document.querySelectorAll('.live-row').length === ${remaining}`), "stream removed");
+      await checkLiveModes(remaining === 0);
+    }
+    await checkCounts("1 jogo aberto · 0 lives abertas");
+    log("disabled modes return to the default cursor after removing the last stream");
+  } else if (process.argv.includes("--live-return")) {
+    process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP *.twitch.tv ~NOTFOUND, MAP kick.com ~NOTFOUND"';
+    await start();
+    const { testLiveReturn } = await import("./live-streams.mjs");
+    await testLiveReturn({ client, click, value, until, deck, findTarget, DebugPage });
   } else if (process.argv.includes("--lives")) {
     // Keep the test profiles offline until the local player fixtures are installed.
     process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP *.twitch.tv ~NOTFOUND, MAP kick.com ~NOTFOUND"';
