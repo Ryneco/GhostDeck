@@ -254,9 +254,87 @@ async function add(name, url, groupId) {
   await until(() => client.evaluate(`!document.querySelector('#account-dialog').open && document.querySelector('.desk-tab.active .desk-tab-name')?.textContent === ${JSON.stringify(name)}`), `save and open ${name}`, 25000);
 }
 
+async function dragItem(from, to) {
+  const [a,b] = await client.evaluate(`[${JSON.stringify(from)},${JSON.stringify(to)}].map(s=>{
+    const r=document.querySelector(s).getBoundingClientRect();
+    return {x:r.left+r.width/2,y:r.top+r.height/2};
+  })`);
+  await client.command("Input.dispatchMouseEvent",{type:"mousePressed",...a,button:"left",buttons:1,clickCount:1});
+  for(const k of [.2,.5,.8,1]){
+    await client.command("Input.dispatchMouseEvent",{type:"mouseMoved",x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k,button:"left",buttons:1});
+    await sleep(50);
+  }
+  await client.command("Input.dispatchMouseEvent",{type:"mouseReleased",...b,button:"left",buttons:0,clickCount:1});
+}
+
+async function testLibrary() {
+  process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP *.twitch.tv ~NOTFOUND, MAP kick.com ~NOTFOUND"';
+  const {randomUUID, generateKeyPairSync, createHash} = await import("node:crypto");
+  const groups = ["Floresta","Treino","Arena","Principal","Secundário"].map((name,i) => ({
+    id:randomUUID(),name,liveProfileId:i>=3 ? randomUUID():null
+  }));
+  const accounts = ["Rynex","Luna","Rynex","alpha","beta","delta"].map((name,i) => ({
+    id:randomUUID(),name,color:"violet",groupId:groups[i===4?3:i===5?4:i].id,
+    url:i>=3 ? "https://www.twitch.tv/"+name : base+"?account="+i,live:i>=3
+  }));
+  const key=generateKeyPairSync("rsa",{modulusLength:2048}).publicKey.export({type:"spki",format:"der"});
+  const id=createHash("sha256").update(key).digest("hex").slice(0,32).replace(/./g,x=>"abcdefghijklmnop"[parseInt(x,16)]);
+  const directory=id+"-0000000000000000";
+  await mkdir(join(data,"Extensoes",directory),{recursive:true});
+  await writeFile(join(data,"Extensoes",directory,"manifest.json"),JSON.stringify({
+    manifest_version:3,name:"Marcadores de jogo",version:"1.0.0",key:key.toString("base64")
+  }));
+  const extensions = [0,1].map(i=>({accountId:accounts[i].id,enabled:i===0,package:{id,directory,version:"1.0.0"}}));
+  await writeFile(join(data,"contas.json"),JSON.stringify({accounts,groups,extensions}));
+  await start();
+  await click("#detail-extensions");
+  await until(()=>client.evaluate("!!document.querySelector('[data-action=reuseExtension]')"),"local extension loaded",30000);
+  await screenshot("extensions.png");
+  await click("[data-action=reuseExtension]");
+  await until(()=>client.evaluate("document.querySelector('#reuse-dialog').open"),"reuse picker");
+  assert.equal(await client.evaluate("document.querySelectorAll('#reuse-target [name=target]').length"),4);
+  for(const i of [1,2]) await click(`#reuse-target [value="${accounts[i].id}"]`);
+  await sleep(250);
+  await screenshot("targets.png");
+  await click("#reuse-submit");
+  await until(()=>client.evaluate("!document.querySelector('#reuse-dialog').open"),"reused local extension",25000);
+  for(const i of [0,1,2,3])assert.equal((await deck("extensions",{id:accounts[i].id})).installed.some(item=>item.id===id && item.isEnabled),i!==3);
+  await click("#extensions-dialog [data-action=close]");
+  log("local extension enabled in disabled and new accounts without link, unselected account untouched");
+  await sleep(350);
+  const title=i=>`.group-title[data-group-id="${groups[i].id}"]`;
+  const rail=i=>`.group-shortcut[data-group-id="${groups[i].id}"]`;
+  const order=async expected=>until(async()=> (await deck("state")).groups.map(g=>g.name).join()===expected.map(i=>groups[i].name).join(),"group order "+expected);
+  await dragItem(title(0),title(2));
+  await order([1,2,0,3,4]);
+  await click("#library [data-action=toggleLibrary]");
+  await sleep(350);
+  await dragItem(rail(0),rail(1));
+  await order([0,1,2,3,4]);
+  await click("#group-rail [data-section=lives]");
+  await dragItem(rail(4),rail(3));
+  await order([0,1,2,4,3]);
+  await click(rail(3));
+  await until(()=>client.evaluate("document.querySelectorAll('.live-row').length===2"),"live cards");
+  await dragItem(".live-row:first-child .live-cover",".live-row:last-child .live-cover");
+  assert.equal(await client.evaluate("document.querySelector('.live-row').dataset.account"),accounts[4].id);
+  await click("#group-rail [data-action=toggleLibrary]");
+  await sleep(350);
+  await dragItem(title(4),title(3));
+  await order([0,1,2,3,4]);
+  await screenshot("lives.png");
+  await stop();
+  await start();
+  await order([0,1,2,3,4]);
+  await until(()=>client.evaluate(`document.querySelector('.live-row')?.dataset.account === "${accounts[4].id}"`),"saved card order");
+  log("reordered groups and profiles on both rails and live cards with mouse, saved order after restart");
+}
+
 const log = (message) => console.log(`PASS ${message}`);
 try {
-  if (process.argv.includes("--banner")) {
+  if (process.argv.includes("--library")) {
+    await testLibrary();
+  } else if (process.argv.includes("--banner")) {
     process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP narutoidleonline.com ~NOTFOUND"';
     await start();
     await client.evaluate(`(async () => {
@@ -634,6 +712,12 @@ try {
     assert.deepEqual(await client.evaluate("snapshot.accounts.map(account => pointHistory.get(account.id)?.gained)"), [50, 10]);
     assert.deepEqual(await client.evaluate("snapshot.accounts.map(account => pointHistory.get(account.id)?.chests ?? 0)"), [1, 0]);
     log("channel point gains persist after reset and restart");
+    await click("#library [data-section=lives]");
+    await click("#live-board [data-action=resetAllPoints]");
+    await until(() => client.evaluate("document.querySelector('#confirm-action-dialog').open"), "confirm reset all");
+    await click("#perform-confirmed");
+    assert.ok(await client.evaluate("[...readPointHistory().values()].every(item => item.start === item.last && !item.changes.length && !item.gained && !item.chests)"));
+    log("reset every channel with one confirmation");
     log("saved live channels and independent tab audio after restart");
     const legacyState = await deck("state");
     assert.equal(legacyState.groups[0].twitchAutoClaim, true, "explicit opt-in survives restart");

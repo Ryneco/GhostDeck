@@ -338,6 +338,11 @@ internal sealed class DeckWindow : Form
             case "saveGroup": return SaveGroup(payload);
             case "moveGroup":
                 CheckGroupDeletion();
+                if (payload.TryGetProperty("targetId", out var targetId) && targetId.TryGetGuid(out var destination))
+                {
+                    store.MoveGroup(Id(payload), 0, destination);
+                    return Snapshot();
+                }
                 var offset = ReadString(payload, "direction") switch
                 {
                     "up" => -1,
@@ -396,7 +401,8 @@ internal sealed class DeckWindow : Form
             case "extensions": return await Extensions(store.ActiveAccount(Id(payload)));
             case "extensionOverview": return await ExtensionOverview();
             case "extensionSetState": return await SetExtensionState(payload);
-            case "install": return await Install(payload);
+            case "install": return await Install(payload, reuse: false);
+            case "reuseExtension": return await Install(payload, reuse: true);
             case "extensionToggle": return await ChangeExtension(payload, remove: false);
             case "extensionRemove": return await ChangeExtension(payload, remove: true);
             case "windowsStartup":
@@ -655,10 +661,13 @@ internal sealed class DeckWindow : Form
 
         var installed = entries.GroupBy(entry => entry.Item.Id).Select(group =>
         {
-            var package = group.Select(entry => entry.Item.Package).OfType<ExtensionPackage>().FirstOrDefault();
+            var package = group.Select(entry => entry.Item.Package).OfType<ExtensionPackage>()
+                .OrderByDescending(item => extensionStore.CanReuse(item))
+                .ThenByDescending(item => Version.TryParse(item.Version, out var version) ? version : null).FirstOrDefault();
             return new
             {
                 id = group.Key,
+                canReuse = package != null && extensionStore.CanReuse(package),
                 group.First().Item.Name,
                 versions = group.Select(entry => entry.Item.Package?.Version).OfType<string>().Distinct().ToArray(),
                 icon = package is null ? null : extensionStore.IconFor(package),
@@ -801,9 +810,8 @@ internal sealed class DeckWindow : Form
             .Distinct().Select(store.ActiveAccount).DistinctBy(account => store.ProfileId(account.Id)).ToArray();
     }
 
-    private async Task<object> Install(JsonElement payload)
+    private async Task<object> Install(JsonElement payload, bool reuse)
     {
-        var link = StoreLink.Parse(ReadString(payload, "url"));
         var accounts = InstallTargets(payload);
         if (accounts.Length == 0) throw new InvalidOperationException("Adicione uma conta antes de instalar uma extensão.");
 
@@ -811,7 +819,20 @@ internal sealed class DeckWindow : Form
         extensionBusy = true;
         try
         {
-            var package = await extensionStore.FetchAsync(link, CoreWebView2Environment.GetAvailableBrowserVersionString(), closing.Token);
+            ExtensionPackage package;
+            if (reuse)
+            {
+                var id = ExtensionId(payload);
+                package = ExtensionAccounts().Select(a => store.Package(a.Id, id)).OfType<ExtensionPackage>()
+                    .Where(extensionStore.CanReuse)
+                    .OrderByDescending(item => Version.TryParse(item.Version, out var version) ? version : null)
+                    .FirstOrDefault() ?? throw new InvalidOperationException("Pacote local indisponível. Reinstale pelo link da loja.");
+            }
+            else
+            {
+                var link = StoreLink.Parse(ReadString(payload, "url"));
+                package = await extensionStore.FetchAsync(link, CoreWebView2Environment.GetAvailableBrowserVersionString(), closing.Token);
+            }
             var failures = new List<ExtensionFailure>();
             var installed = 0;
             var existing = 0;
@@ -822,9 +843,15 @@ internal sealed class DeckWindow : Form
                     store.ActiveAccount(account.Id);
                     var profile = await workspace.Profile(account.Id);
                     var prior = store.Package(account.Id, package.Id);
-                    if (prior?.Directory == package.Directory && (await profile.GetBrowserExtensionsAsync()).Any(item => item.Id == package.Id))
+                    if ((reuse || prior?.Directory == package.Directory) &&
+                        (await profile.GetBrowserExtensionsAsync()).FirstOrDefault(item => item.Id == package.Id) is { } present)
                     {
-                        existing++;
+                        if (reuse && !present.IsEnabled)
+                        {
+                            await ApplyExtensionState(account.Id, present, true);
+                            installed++;
+                        }
+                        else existing++;
                         continue;
                     }
                     var extension = await profile.AddBrowserExtensionAsync(extensionStore.PathFor(package));
@@ -833,6 +860,7 @@ internal sealed class DeckWindow : Form
                         await extension.RemoveAsync();
                         throw new InvalidOperationException("O identificador da extensão instalada é diferente do pacote.");
                     }
+                    if (reuse && !extension.IsEnabled) await extension.EnableAsync(true);
                     var enabled = extension.IsEnabled;
                     store.SavePackage(account.Id, package, enabled);
                     installed++;

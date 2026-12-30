@@ -102,7 +102,7 @@ export async function testLiveReturn({ client, click, value, until, deck, findTa
       const account = (await deck("state")).accounts.at(-1);
       const target = await findTarget("Perfis", (_, page) => !pages.some(p => p.url === page.webSocketDebuggerUrl), "profile");
       const player = new DebugPage(target.webSocketDebuggerUrl);
-      const tab = { url: target.webSocketDebuggerUrl, player, id: account.id, loads: 0 };
+      const tab = { url: target.webSocketDebuggerUrl, channel: url, player, id: account.id, loads: 0 };
       pages.push(tab);
       const fixtureUrl = url + "?test=return";
       await until(() => player.evaluate("location.href !== 'about:blank' && document.readyState === 'complete'").catch(() => false), "initial page");
@@ -117,7 +117,7 @@ export async function testLiveReturn({ client, click, value, until, deck, findTa
             ? '<div id="onetrust-banner-sdk" role="dialog" aria-modal="true">Cookies</div>' : "")).toString("base64")
         }).catch(error => player.errors.push(error.message));
       });
-      await player.command("Fetch.enable", { patterns: [{ urlPattern: url + "*test=return", resourceType: "Document" }] });
+      await player.command("Fetch.enable", { patterns: [{ urlPattern: url + "*", resourceType: "Document" }] });
       await player.command("Page.navigate", { url: fixtureUrl });
       await until(() => player.evaluate("window.chosen && !video.paused && document.hidden"), "initial background playback", 25000);
     }
@@ -152,6 +152,18 @@ export async function testLiveReturn({ client, click, value, until, deck, findTa
       assert.deepEqual(tab.player.errors, []);
     }
     console.log("PASS Twitch and Kick return after offline/ended, hidden playback, login protection, mute, quality and bonus");
+    for (const tab of pages) {
+      await tab.player.evaluate(`history.pushState({}, "", "/another_streamer?referrer=raid");
+        document.body.insertAdjacentHTML("beforeend", '<dialog open><input type="password"></dialog>')`);
+      await until(() => check(tab, "redirected"), "detect redirected stream");
+      assert.equal(tab.loads, 2);
+      assert.equal(await client.evaluate(`gameStatus.get("${tab.id}").playback.points`), null);
+      await tab.player.evaluate("document.querySelector('dialog').remove()");
+      await until(() => tab.loads === 3, "return to registered channel after raid", 25000);
+      await until(() => check(tab, "playing"), "original channel plays again", 25000);
+      assert.equal(await tab.player.evaluate("location.href"), tab.channel);
+    }
+    console.log("PASS Twitch and Kick raid return, login protection, no cross-channel points");
   } finally {
     for (const tab of pages) tab.player.socket.close();
   }
@@ -396,6 +408,7 @@ export async function testLives({ client, click, value, until, deck, screenshot,
     assert.ok(await twitchPage.evaluate("!document.querySelector('#exact') && document.hidden"));
     assert.equal(await twitchPage.evaluate(`(() => {
       document.querySelector("#points").setAttribute("aria-label", "1.500 Bits, 42.850 Moedas");
+      document.querySelector("#points").firstElementChild.textContent = "26";
       return window[Symbol.for('GhostDeck.liveStatus')]().points;
     })()`), "42.850", "Bits must not affect channel points");
     await twitchPage.evaluate(`document.querySelector("#points").setAttribute("aria-label", "42.855 Pontos de canal")`);

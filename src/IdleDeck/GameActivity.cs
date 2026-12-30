@@ -44,6 +44,7 @@ internal sealed partial class GameWorkspace
         public DateTimeOffset? LiveWarmupStart { get; set; }
         public bool RetriedLiveStart { get; set; }
         public DateTimeOffset? LiveRetryAt { get; set; }
+        public DateTimeOffset NextChannelReturn { get; set; }
         public TimeSpan LiveRetryDelay { get; set; } = FirstLiveRetry;
         public string? StartupUrl { get; set; }
         public Uri? LastAddress { get; set; }
@@ -401,6 +402,17 @@ internal sealed partial class GameWorkspace
         // Keep this separate from network failures and never retry a paused player.
         // A missed sample must neither trigger a reload nor restart the countdown.
         if (playback is null) return false;
+        if (playback.State == "redirected")
+        {
+            var time = DateTimeOffset.UtcNow;
+            if (previous?.State != "redirected" || playback.RetryBlocked || time < session.NextChannelReturn ||
+                time < nextLiveReload || session.StartupUrl is not { } channel) return false;
+            session.NextChannelReturn = time.AddMinutes(1);
+            nextLiveReload = time.AddSeconds(3);
+            session.LiveRetryDelay = FirstLiveRetry;
+            session.View.CoreWebView2.Navigate(channel);
+            return true;
+        }
         if (playback.State is not ("offline" or "ended" or "missing" or "error" or "buffering" or "shell"))
         {
             session.LiveRetryAt = null;

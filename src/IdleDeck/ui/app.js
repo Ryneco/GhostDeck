@@ -714,8 +714,7 @@ function installChoice(name, value, style) {
   return label;
 }
 
-function syncInstallTargets() {
-  const root = $("#install-target");
+function syncInstallTargets(root = $("#install-target")) {
   function update(scope, checkbox) {
     const total = scope.querySelectorAll('input[name="target"]').length;
     const selected = scope.querySelectorAll('input[name="target"]:checked').length;
@@ -726,17 +725,17 @@ function syncInstallTargets() {
   for (const group of root.querySelectorAll(".install-group"))
     update(group, group.querySelector(".install-group-label input"));
   const { selected, total } = update(root, root.querySelector('input[value="all"]'));
-  setText($("#install-count"), t("{0} de {1} selecionadas", selected, total));
-  $("#install-submit").disabled = !selected || $(".install-target").disabled;
+  setText(root.querySelector("output"), t("{0} de {1} selecionadas", selected, total));
+  root.closest("form").querySelector('[type="submit"]').disabled = !selected || root.closest("fieldset").disabled;
 }
 
-$("#install-target").addEventListener("change", event => {
+for (const root of document.querySelectorAll(".install-target-options")) root.addEventListener("change", event => {
   const input = event.target;
   if (!input.name) {
     const scope = input.closest(".install-group") ?? event.currentTarget;
     for (const target of scope.querySelectorAll('input[name="target"]')) target.checked = input.checked;
   }
-  syncInstallTargets();
+  syncInstallTargets(root);
 });
 
 function renderInstallTargets(preferred) {
@@ -744,11 +743,15 @@ function renderInstallTargets(preferred) {
   const groups = extensionGroups();
   $("#extension-tools").hidden = !groups.length;
   $("#empty-extensions").hidden = !ready || groups.length > 0;
+  renderTargetChoices(root, groups, preferred);
+}
+
+function renderTargetChoices(root, groups, preferred) {
   const selected = new Set([...root.querySelectorAll('input[name="target"]:checked')].map(input => input.value));
   const current = accountsById.get(preferred);
   const header = element("div", "install-summary");
   const count = element("output");
-  count.id = "install-count";
+  count.id = root.id === "install-target" ? "install-count" : "reuse-count";
   header.append(installChoice(t("Todas as contas"), "all", "install-all"), count);
   const list = element("div", "install-groups");
   for (const group of groups) {
@@ -771,7 +774,7 @@ function renderInstallTargets(preferred) {
     list.append(row);
   }
   root.replaceChildren(header, list);
-  syncInstallTargets();
+  syncInstallTargets(root);
 }
 
 function renderSessionCount() {
@@ -1161,7 +1164,7 @@ async function askConfirmation(title, description, label, command, id) {
   $("#confirm-action-error").hidden = true;
   const control = $("#perform-confirmed");
   control.textContent = label;
-  control.classList.toggle("is-danger", command === "deleteAccount" || command === "deleteGroup");
+  control.classList.toggle("is-danger", ["deleteAccount", "deleteGroup", "resetAllPoints"].includes(command));
   await showDialog(dialog);
 }
 
@@ -1378,6 +1381,12 @@ function extensionControl(extension, action, title, style, symbol, accountId = "
   return control;
 }
 
+function availableTargets(extension) {
+  const active = new Set(extension.profiles.filter(p => p.isEnabled).map(p => p.accountId));
+  return extensionGroups().map(group => ({ ...group, accounts: group.accounts.filter(a => !active.has(a.id)) }))
+    .filter(group => group.accounts.length);
+}
+
 function extensionRow(extension) {
   const row = element("article", "extension-row");
   row.dataset.extensionId = extension.id;
@@ -1425,6 +1434,8 @@ function extensionRow(extension) {
   const bulk = extensionControl(extension, "setExtensionAll", anyEnabled ? t("Desativar em todas") : t("Ativar em todas"), "secondary");
   bulk.dataset.enabled = String(!anyEnabled);
   bulk.title = t("Aplica às contas em que a extensão está instalada");
+  if (extension.canReuse && availableTargets(extension).length)
+    tools.append(extensionControl(extension, "reuseExtension", t("Ativar em outras contas"), "secondary", "plus"));
   tools.append(bulk, extensionControl(extension, "manageExtension", t("Gerenciar"), "quiet", "settings"));
   row.append(identity, groups, tools);
   return row;
@@ -1636,18 +1647,12 @@ const actions = {
     return showDialog(dialog);
   },
   resetPoints: () => {
-    const id = $("#points-dialog").dataset.id;
-    const item = pointHistory.get(id);
-    if (!item) return;
-    const since = Date.now();
-    pendingBalances.delete(item);
-    delete item.previousGained;
-    Object.assign(item, { start: item.last, since, gained: 0, changes: [], chests: 0, lastChestAt: since,
-      approximate: item.lastApproximate ?? item.approximate, estimatedChests: false });
-    savePointHistory();
-    renderPointHistory();
-    updateGameStatus();
+    const item = pointHistory.get($("#points-dialog").dataset.id);
+    if (item) resetHistories([item]);
   },
+  resetAllPoints: () => askConfirmation(t("Zerar todos os históricos?"),
+    t("Reinicia os ganhos e os baús de todos os canais da Twitch e da Kick em todos os perfis. Os saldos das plataformas não mudam."),
+    t("Zerar todos"), "resetAllPoints"),
   lives: showLiveDialog,
   watchLive: async (control) => {
     const id = control.dataset.id;
@@ -1794,6 +1799,12 @@ const actions = {
         await invoke("confirmExit");
         return;
       }
+      if (command === "resetAllPoints") {
+        resetHistories(pointHistory.values());
+        dialog.close();
+        toast(t("Históricos zerados."));
+        return;
+      }
       const result = await invoke(command, { id });
       applySnapshot(result);
       if (result.failures?.length) {
@@ -1827,6 +1838,15 @@ const actions = {
   options: (control) => invoke("extensionOptions", { ...control.dataset }),
   toggleExtension: (control) => setExtensionState(control, control.getAttribute("aria-pressed") !== "true"),
   setExtensionAll: (control) => setExtensionState(control, control.dataset.enabled === "true", true),
+  reuseExtension: control => {
+    const extension = extensionOverview.find(item => item.id === control.dataset.extensionId);
+    if (!extension?.canReuse) return;
+    $("#reuse-form").dataset.extensionId = extension.id;
+    setText($("#reuse-name"), extension.name);
+    $("#reuse-form .inline-error").hidden = true;
+    renderTargetChoices($("#reuse-target"), availableTargets(extension), null);
+    return showDialog($("#reuse-dialog"));
+  },
   manageExtension: (control) => {
     managedExtensionId = control.dataset.extensionId;
     $("#extension-accounts-dialog .inline-error").hidden = true;
@@ -2025,9 +2045,23 @@ function showLiveOptions(control) {
 
 $("#live-board").addEventListener("scroll", () => $("#live-options").hidePopover(), { passive: true });
 
+function resetHistories(items) {
+  const since = Date.now();
+  for (const item of items) {
+    pendingBalances.delete(item);
+    delete item.previousGained;
+    delete item.largeDrop;
+    Object.assign(item, { start: item.last, since, gained: 0, changes: [], chests: 0, lastChestAt: since,
+      approximate: item.lastApproximate ?? item.approximate, estimatedChests: false });
+  }
+  savePointHistory();
+  if ($("#points-dialog").open) renderPointHistory();
+  updateGameStatus();
+}
+
 function migratePointGains(item) {
-  if (item.gainsVersion === 2) return;
-  item.gainsVersion = 2;
+  if (item.gainsVersion === 3) return;
+  item.gainsVersion = 3;
   // Only five events survive in older histories. Work backwards from the last
   // balance and keep genuine purchases, even when the net increase is smaller.
   let balance = item.last;
@@ -2036,27 +2070,32 @@ function migratePointGains(item) {
   for (let i = 0; i < changes.length; i++) {
     const rise = changes[i], drop = changes[i + 1];
     const low = balance - rise.delta;
-    if (balance >= 1000 && rise.delta > 0 && drop?.delta === -rise.delta &&
-        (low === 0 || low === Math.floor(balance / 1000)) && rise.at - drop.at <= 30000) {
+    if (balance >= 1000 && low >= 0 && low < balance * .1 && drop?.delta < 0 &&
+        Math.abs(rise.delta + drop.delta) <= Math.max(100, balance * .01) && rise.at - drop.at <= 180000) {
+      const net = rise.delta + drop.delta;
       item.previousGained ??= item.gained;
-      item.gained -= rise.delta;
+      item.gained -= rise.delta - Math.max(0, net);
       item.changes = item.changes.filter(event => event !== rise && event !== drop);
+      if (net) item.changes.push({ at: rise.at, delta: net });
+      spent += Math.max(0, -net);
+      balance -= net;
       i++;
       continue;
     }
     spent += Math.max(0, -rise.delta);
     balance = low;
   }
-  // A truncated reading may already have scrolled out of the list. Only
-  // reconstruct an old total when the unexplained loss matches a fall to
-  // zero or the thousands prefix, with the balance still near its start.
+  // Multiple near-empty readings can inflate even a v2 total. The old
+  // history only retained five events. Preserve known spending and chests.
   const unexplained = item.gained - (item.last - item.start) - spent;
-  if (item.changes.length === 5 && item.start >= 1000 && balance >= item.start &&
-      balance <= item.start * 1.05 && unexplained >= item.start - Math.floor(balance / 1000) &&
-      unexplained <= balance) {
+  const cycles = Math.round(unexplained / Math.max(1, (item.start + item.last) / 2));
+  if (item.start >= 1000 && item.last >= item.start && item.last <= item.start * 1.5 &&
+      cycles >= 1 && unexplained >= cycles * item.start * .98 && unexplained <= cycles * item.last * 1.02) {
     item.previousGained ??= item.gained;
     item.gained -= unexplained;
+    item.changes = item.changes.filter(change => !(change.delta > item.last * .9 && change.delta > item.gained));
   }
+  item.changes.sort((a, b) => b.at - a.at);
 }
 
 function readPointHistory() {
@@ -2087,7 +2126,7 @@ function parsePoints(label) {
 function confirmedBalance(item, amount, delta) {
   // Several UI updates can repeat one player sample. Wait across player polls,
   // and across a tooltip refresh for large jumps or a near-empty wallet.
-  const large = Math.abs(delta) >= Math.max(1000, item.last / 2);
+  const large = Math.abs(delta) >= Math.max(100, item.last / 2);
   if (!large && delta >= 0) {
     pendingBalances.delete(item);
     return true;
@@ -2098,7 +2137,8 @@ function confirmedBalance(item, amount, delta) {
     pendingBalances.set(item, { amount, since: now });
     return false;
   }
-  if (now - pending.since < (large ? 16000 : 4000)) return false;
+  const wait = large && delta < 0 ? 90000 : large ? 16000 : 4000;
+  if (now - pending.since < wait) return false;
   pendingBalances.delete(item);
   return true;
 }
@@ -2112,16 +2152,28 @@ function recordPoints(id, playback) {
   }
   const { amount, approximate } = sample;
   const account = accountsById.get(id);
-  const item = previous ?? { url: account.url, start: amount, last: amount, since: Date.now(), gained: 0, changes: [], approximate, gainsVersion: 2 };
+  const item = previous ?? { url: account.url, start: amount, last: amount, since: Date.now(), gained: 0, changes: [], approximate, gainsVersion: 3 };
   // Old histories stored only the overall precision. Switching from 1.7K to
   // 1,730 establishes a precise baseline, not a 30-point reward.
   const wasRounded = item.lastApproximate ?? item.approximate;
   const refined = wasRounded && !approximate;
   const difference = wasRounded === approximate ? amount - item.last : 0;
-  const delta = confirmedBalance(item, amount, difference) ? difference : 0;
+  let delta = confirmedBalance(item, amount, difference) ? difference : 0;
+  // An unrelated wallet can stay visible longer than the confirmation delay.
+  // Compare a return to the last stable balance, even across a restart.
+  const drop = item.largeDrop;
+  const returned = delta > 0 && drop && Date.now() - drop.at < 900000 &&
+    Math.abs(amount - drop.before) <= Math.max(100, drop.before * .02);
+  if (returned) {
+    delta = amount - drop.before;
+    item.gained = drop.gained;
+    item.changes = item.changes.filter(change => change.chest || change.at < drop.at);
+    item.last = amount;
+    delete item.largeDrop;
+  }
   // The player repeats the latest collection on every status tick.
   const chest = playback.chestAt > (item.lastChestAt ?? 0) && livePlatform(account) === "Twitch";
-  if (previous && !delta && !chest && !refined) return false;
+  if (previous && !delta && !chest && !refined && !returned) return false;
   if (refined) {
     if (item.start === item.last && !item.gained && !item.changes.some(change => change.delta)) {
       item.start = amount;
@@ -2131,10 +2183,14 @@ function recordPoints(id, playback) {
   }
   item.lastApproximate = wasRounded && approximate;
   if (delta) {
+    const at = Date.now();
+    if (amount < item.last * .1 && item.last >= 100)
+      item.largeDrop = { at, before: item.last, gained: item.gained };
+    else if (drop && (at - drop.at >= 900000 || amount >= drop.before / 2)) delete item.largeDrop;
     item.last = amount;
     item.approximate ||= approximate;
     item.gained += Math.max(0, delta);
-    item.changes.unshift({ at: Date.now(), delta });
+    item.changes.unshift({ at, delta });
   }
   if (chest) {
     item.lastChestAt = playback.chestAt;
@@ -2289,6 +2345,7 @@ async function refreshLivePreview(row, id, playing) {
 function livePlaybackLabel(playback) {
   if (playback?.playing) return t("Em reprodução");
   switch (playback?.state) {
+    case "redirected": return t("Voltando ao canal");
     case "paused": return t("Vídeo pausado");
     case "shell":
     case "buffering": return t("Carregando vídeo…");
@@ -2460,6 +2517,37 @@ $("#account-form").addEventListener("submit", async (event) => {
   } finally { submit.disabled = false; }
 });
 
+$("#reuse-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const targets = new FormData(form).getAll("target");
+  if (!targets.length || $("#reuse-submit").disabled) return;
+  const message = form.querySelector(".inline-error");
+  message.hidden = true;
+  const extensionId = form.dataset.extensionId;
+  $("#reuse-submit").disabled = true;
+  form.querySelector("fieldset").disabled = true;
+  try {
+    const result = await invoke("reuseExtension", { extensionId, targets });
+    await Promise.all([refreshExtensions(), refreshShortcuts(true)]);
+    if (result.failures.length) {
+      const extension = extensionOverview.find(item => item.id === extensionId);
+      if (extension) renderTargetChoices($("#reuse-target"), availableTargets(extension));
+      throw new Error(result.failures.map(f => f.account + " — " + t(f.reason)).join("\n"));
+    }
+    $("#reuse-dialog").close();
+    setText($("#install-result"), t("Extensão ativada nas contas selecionadas."));
+    $("#install-result").classList.remove("is-error");
+    $("#install-result").hidden = false;
+  } catch (error) {
+    setText(message, t(error.message));
+    message.hidden = false;
+  } finally {
+    form.querySelector("fieldset").disabled = false;
+    syncInstallTargets($("#reuse-target"));
+  }
+});
+
 $("#install-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = new FormData(event.currentTarget);
@@ -2516,6 +2604,107 @@ document.querySelectorAll("dialog").forEach((dialog) => {
   });
 });
 setupTabReordering();
+// Drag from the group title, shortcut or cover. Leave action buttons clickable.
+function setupLibraryDrag(container, handleSelector, itemSelector, cards = false) {
+  let drag;
+  let frame;
+  let suppressClick = false;
+  const list = cards ? $("#live-rows") : container;
+  const items = () => [...list.children].filter(node => node.dataset.account);
+  function paint() {
+    frame = 0;
+    if (!drag?.active) return;
+    const { item, x, y } = drag;
+    const area = container.getBoundingClientRect();
+    const scroll = container.scrollTop;
+    if (y < area.top + 20) container.scrollTop -= 9;
+    if (y > area.bottom - 20) container.scrollTop += 9;
+    if (container.scrollTop !== scroll) frame = requestAnimationFrame(paint);
+    const entries = items();
+    let nearest = null, distance = Infinity;
+    if (x >= area.left - 14 && x <= area.right + 14 && y >= area.top - 14 && y <= area.bottom + 14) {
+      for (const entry of entries) {
+        const box = entry.getBoundingClientRect();
+        const d = Math.hypot(Math.max(box.left - x, x - box.right, 0), Math.max(box.top - y, y - box.bottom, 0));
+        if (d < distance) { nearest = entry; distance = d; }
+      }
+    }
+    if (nearest === drag.target) return;
+    drag.target?.classList.remove("drop-before", "drop-after");
+    drag.target = nearest;
+    if (nearest && nearest !== item)
+      nearest.classList.add(entries.indexOf(nearest) < entries.indexOf(item) ? "drop-before" : "drop-after");
+  }
+  function finish(commit) {
+    if (!drag) return;
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    const { pointer, active, item, target } = drag;
+    drag = null;
+    if (!active) return;
+    container.classList.remove("reordering");
+    item.classList.remove("drag-source");
+    target?.classList.remove("drop-before", "drop-after");
+    if (container.hasPointerCapture(pointer)) container.releasePointerCapture(pointer);
+    if (!commit || !target || target === item || !list.contains(target) || !list.contains(item)) return;
+    if (cards) {
+      const after = item.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING;
+      list.insertBefore(item, after ? target.nextElementSibling : target);
+      rememberTabOrder(list);
+    } else {
+      movingGroup = true;
+      invoke("moveGroup", { id: item.dataset.account, targetId: target.dataset.account })
+        .then(applySnapshot).catch(error => toast(t(error.message))).finally(() => { movingGroup = false; });
+    }
+  }
+  container.addEventListener("pointerdown", event => {
+    suppressClick = false;
+    const item = event.target.closest(handleSelector)?.closest(itemSelector);
+    if (movingGroup || !event.isPrimary || event.button !== 0 || !item?.dataset.account || items().length < 2) return;
+    drag = { item, pointer: event.pointerId, x: event.clientX, y: event.clientY };
+  });
+  document.addEventListener("pointermove", event => {
+    if (drag?.pointer !== event.pointerId) return;
+    if (!(event.buttons & 1)) return finish(false);
+    if (!drag.active) {
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
+      closeGroupMenu();
+      container.setPointerCapture(event.pointerId);
+      suppressClick = drag.active = true;
+      container.classList.add("reordering");
+      drag.item.classList.add("drag-source");
+    }
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    if (!frame) frame = requestAnimationFrame(paint);
+  });
+  document.addEventListener("pointerup", event => {
+    if (drag?.pointer !== event.pointerId) return;
+    if (drag.active) {
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      if (frame) cancelAnimationFrame(frame);
+      paint();
+    }
+    finish(true);
+  });
+  container.addEventListener("click", event => {
+    if (suppressClick && event.detail) { event.preventDefault(); event.stopPropagation(); }
+    suppressClick = false;
+  }, true);
+  container.addEventListener("dragstart", event => event.preventDefault());
+  document.addEventListener("pointercancel", event => { if (drag?.pointer === event.pointerId) finish(false); });
+  // WebView2 can release capture between two moves while the mouse is still held.
+  container.addEventListener("lostpointercapture", event => {
+    if (drag?.pointer === event.pointerId && !(event.buttons & 1)) finish(false);
+  });
+  document.addEventListener("keydown", event => { if (event.key === "Escape") finish(false); });
+  window.addEventListener("blur", () => finish(false));
+}
+
+setupLibraryDrag($("#group-shortcuts"), ".group-shortcut", ".group-shortcut");
+setupLibraryDrag($("#account-list"), ".group-title", ".account-group");
+setupLibraryDrag($("#live-board"), ".live-cover", ".live-row", true);
 
 async function initialize() {
   try {

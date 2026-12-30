@@ -130,19 +130,21 @@ internal sealed class DeckStore
         Write(State with { Groups = groups.ToArray() });
     }
 
-    public void MoveGroup(Guid id, int offset)
+    public void MoveGroup(Guid id, int offset, Guid? target = null)
     {
         var groups = State.Groups ?? [];
         var index = Array.FindIndex(groups, group => group.Id == id);
         if (index < 0) throw new ArgumentException("Este item não existe mais.");
-        var destination = index + offset;
-        while (destination >= 0 && destination < groups.Length &&
-               groups[destination].LiveProfileId.HasValue != groups[index].LiveProfileId.HasValue)
-            destination += offset;
-        if (destination < 0 || destination >= groups.Length) return;
-
+        // Keep the other section's slots intact when a drag crosses several groups.
+        var slots = Enumerable.Range(0, groups.Length)
+            .Where(i => groups[i].LiveProfileId.HasValue == groups[index].LiveProfileId.HasValue).ToArray();
+        var from = Array.IndexOf(slots, index);
+        var to = target.HasValue ? Array.FindIndex(slots, i => groups[i].Id == target) : from + offset;
+        if (to < 0 || to >= slots.Length || from == to) return;
         var ordered = groups.ToArray();
-        (ordered[index], ordered[destination]) = (ordered[destination], ordered[index]);
+        var step = Math.Sign(to - from);
+        for (var i = from; i != to; i += step) ordered[slots[i]] = groups[slots[i + step]];
+        ordered[slots[to]] = groups[index];
         Write(State with { Groups = ordered });
     }
 

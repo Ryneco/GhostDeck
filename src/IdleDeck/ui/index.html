@@ -109,6 +109,7 @@
         <section id="live-board" aria-labelledby="live-board-title" hidden>
           <header>
             <h2 id="live-board-title"></h2>
+            <button type="button" class="button button-quiet" data-action="resetAllPoints"><span class="icon i-refresh" aria-hidden="true"></span>Zerar históricos</button>
             <label class="claim-option" title="Coletar baús da Twitch neste perfil" hidden>
               <span>Baús da Twitch</span>
               <span class="switch-control">
@@ -240,7 +241,7 @@
       <p id="points-note"></p>
     </div>
     <footer class="dialog-footer">
-      <span>O saldo do canal não muda.</span>
+      <button type="button" class="button button-quiet" data-action="resetAllPoints">Zerar todos</button>
       <button type="button" class="button button-secondary" data-action="resetPoints"><span class="icon i-refresh" aria-hidden="true"></span>Zerar histórico</button>
     </footer>
   </dialog>
@@ -375,10 +376,11 @@
 
       <div id="extension-tools" class="extension-tools" hidden>
         <form class="install-panel" id="install-form" aria-labelledby="install-heading">
-          <h3 id="install-heading">Instalar por link</h3>
-          <p>Chrome Web Store e Microsoft Edge Add-ons</p>
+          <div class="install-heading"><h3 id="install-heading">Instalar por link</h3>
+            <p>Chrome Web Store e Microsoft Edge Add-ons</p>
+          </div>
           <div class="install-fields">
-            <label class="field field-link"><span>Link da extensão</span><input id="store-link" name="url" type="text" inputmode="url" required maxlength="2048" placeholder="Cole o link da loja" spellcheck="false" autocomplete="off"></label>
+            <label class="field field-link"><span class="sr-only">Link da extensão</span><input id="store-link" name="url" type="text" inputmode="url" required maxlength="2048" placeholder="Cole o link da loja" spellcheck="false" autocomplete="off"></label>
             <button type="submit" class="button button-primary" id="install-submit"><span class="icon i-plus" aria-hidden="true"></span>Instalar</button>
           </div>
           <fieldset class="install-target">
@@ -473,6 +475,26 @@
       <button class="button button-secondary" data-action="close" type="button" autofocus>Cancelar</button>
       <button class="button button-primary" data-action="archive" type="button">Arquivar</button>
     </div>
+  </dialog>
+
+  <dialog id="reuse-dialog" class="dialog" aria-labelledby="reuse-heading" closedby="any">
+    <form id="reuse-form">
+      <header class="dialog-heading">
+        <div><h2 id="reuse-heading">Ativar em outras contas</h2><p id="reuse-name"></p></div>
+        <button type="button" class="button button-icon" data-action="close" aria-label="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
+      </header>
+      <div class="dialog-body">
+        <fieldset class="install-target">
+          <legend>Contas disponíveis</legend>
+          <div class="install-target-options" id="reuse-target"></div>
+        </fieldset>
+        <div class="inline-error" role="alert" hidden></div>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="button button-quiet" data-action="close">Cancelar</button>
+        <button type="submit" class="button button-primary" id="reuse-submit" disabled>Ativar</button>
+      </footer>
+    </form>
   </dialog>
 
   <dialog id="extension-accounts-dialog" class="dialog extension-accounts-dialog" aria-labelledby="extension-accounts-heading" closedby="any">

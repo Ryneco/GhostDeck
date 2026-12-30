@@ -67,6 +67,9 @@ internal sealed class ExtensionStore(string dataPath) : IDisposable
 
     public string PathFor(ExtensionPackage package) => Path.Combine(packageRoot, package.Directory);
 
+    public bool CanReuse(ExtensionPackage package) => IsManagedPackage(package)
+        && File.Exists(Path.Combine(PathFor(package), "manifest.json"));
+
     private static bool IsManagedPackage(ExtensionPackage package) => StoreLink.IsExtensionId(package.Id)
         && package.Directory.Length == 49 && package.Directory.StartsWith(package.Id + "-", StringComparison.Ordinal)
         && package.Directory[33..].All(char.IsAsciiHexDigit);

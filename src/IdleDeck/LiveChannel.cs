@@ -95,7 +95,24 @@ internal sealed record LiveChannel(string Name, bool Twitch)
         try
         {
             var expected = CurrentChannel(core, channelUrl);
-            if (expected is null) return null;
+            if (expected is null)
+            {
+                // A raid can change the route without a full WebView navigation.
+                if (!Uri.TryCreate(channelUrl, UriKind.Absolute, out var saved) ||
+                    !Uri.TryCreate(core.Source, UriKind.Absolute, out var current) ||
+                    current.Scheme != "https" || !current.IsDefaultPort || Platform(current) is null ||
+                    Platform(current) != Platform(saved)) return null;
+                var path = current.AbsolutePath.Trim('/').ToLowerInvariant();
+                if (!Regex.IsMatch(path, "^[a-z0-9_-]{1,48}$") ||
+                    path is "login" or "signup" or "register" or "auth" or "oauth" or "authorize" or "settings"
+                        or "directory" or "browse" or "search" or "following" or "subscriptions" or "dashboard"
+                        or "account" or "verify" or "activate" or "password" or "reset" or "logout" or "wallet"
+                        or "security" or "two-factor" or "videos" or "categories" or "payments") return null;
+                var blocked = await core.ExecuteScriptAsync("window[Symbol.for('GhostDeck.liveBusy')]?.() ?? true")
+                    .WaitAsync(TimeSpan.FromSeconds(2));
+                if (core.Source != current.AbsoluteUri) return null;
+                return new(0, 0, false, false, null, false, "redirected", null, blocked != "false", null, false);
+            }
             var args = JsonSerializer.Serialize(new { autoClaim, background, channel = expected.AbsolutePath.TrimEnd('/').ToLowerInvariant() });
             var json = await core.ExecuteScriptAsync($"window[Symbol.for('GhostDeck.liveStatus')]?.({args})")
                 .WaitAsync(TimeSpan.FromSeconds(2));

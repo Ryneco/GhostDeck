@@ -36,6 +36,8 @@
         node.checkVisibility({ visibilityProperty: true, opacityProperty: true }));
   }
 
+  window[Symbol.for("GhostDeck.liveBusy")] = busyWithPage;
+
   function videoState(video) {
     if (!video) {
       // Twitch can finish navigation with just its initial loading shell.
@@ -236,6 +238,15 @@
 
   // Read only the balance control and its own accessible description.
   function controlAmount(label, scope) {
+    // A bare counter can refer to Bits during a refresh. Prefer the explicit
+    // currency label, including when Twitch switches wallet layouts.
+    if (twitch) {
+      for (const text of [scope.getAttribute("aria-label"), scope.title, scope.querySelector(tooltipSelector)?.textContent]) {
+        if (!text) continue;
+        const points = fullAmount(text, true);
+        if (points) return points;
+      }
+    }
     const visible = fullAmount(label.textContent);
     if (visible) return visible;
     const nodes = new Set([label, ...label.querySelectorAll('[title], [aria-label], [aria-describedby]')]);
@@ -416,7 +427,7 @@
       } else if (performance.now() - current.advancedAt > 25000) state = "buffering";
     }
     const playing = state === "playing";
-    const points = balance(true);
+    const points = offline ? null : balance(true);
     const loggedIn = signedIn();
     return { state, signedIn: loggedIn, height: offline ? 0 : video?.videoHeight ?? 0, target: current?.target ?? 0,
       retryBlocked: !playing && busyWithPage(),
