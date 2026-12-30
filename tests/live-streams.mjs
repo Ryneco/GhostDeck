@@ -7,8 +7,8 @@ function playerPage(twitch, compact = false) {
     : compact ? '<button id="settings" aria-label="Configurações">Settings</button>'
     : '<button id="settings" aria-label="Configurações" aria-haspopup="menu" aria-controls="choices">Settings</button>';
   return `<!doctype html><meta charset="utf-8"><div class="video-player"><video id="video-player" muted></video>${controls}</div>
-  ${twitch ? '<span data-test-selector="copo-balance-string">1,2 mil</span><div class="claimable-bonus"><button onclick="window.claims++">Bonus</button></div>'
-    : '<button data-testid="channel-points-button">2.415</button>'}
+  ${twitch ? '<span data-test-selector="copo-balance-string">42,8&nbsp;mil</span><div class="claimable-bonus"><button onclick="window.claims++">Bonus</button></div>'
+    : '<button data-testid="channel-points-button">2 mil</button>'}
   <script>
     window.claims = 0;
     const video = document.querySelector("video");
@@ -208,9 +208,11 @@ export async function testLives({ client, click, value, until, deck, screenshot,
       await until(() => player.evaluate(`window.chosen === "${height}p"`), "choose lowest video quality");
       await until(() => client.evaluate(`document.querySelector("#live-resolution").textContent === "${height}p"`), "actual resolution");
       assert.ok(await client.evaluate("!document.querySelector('#live-board').hidden && gamePlacement().length === 0"));
-      assert.equal(await client.evaluate("document.querySelector('#live-points').textContent"), twitch ? "1,2 mil" : "2.415");
+      assert.equal(await client.evaluate("document.querySelector('#live-points').textContent"), twitch ? "42,8\u00a0mil" : "2 mil");
       if (twitch) {
         assert.equal(await player.evaluate("window.claims"), 0);
+        assert.equal(await client.evaluate("document.querySelector('#live-claim').checked"), false);
+        assert.equal((await deck("state")).groups[0].twitchAutoClaim, false);
         await click("#live-claim");
         await until(() => player.evaluate("window.claims === 1"), "opt-in channel bonus");
         assert.equal(await player.evaluate("window[Symbol.for('GhostDeck.liveStatus')]().chestAt"), null, "a click alone is not a collection");
@@ -270,9 +272,28 @@ export async function testLives({ client, click, value, until, deck, screenshot,
       .every(node => node.textContent === "0" && node.title)`), "unavailable Kick points show zero with explanation");
     await screenshot("economico.png");
     assert.ok(await client.evaluate("document.querySelector('#live-login-notices').hidden"), "missing points are not a sign-out");
-    await pages[1].player.evaluate(`document.querySelector('[data-testid="channel-points-button"]').textContent = "2.415"`);
+    const kickPage = pages[1].player;
+    await kickPage.evaluate(`{
+      const button = document.querySelector('[data-testid="channel-points-button"]');
+      button.innerHTML = '<span data-testid="channel-points-value">2&nbsp;mil</span><span>+100</span>';
+      button.insertAdjacentHTML("afterend", '<div role="tooltip">7.777 Pontos de canal</div>');
+      window.kickPoints = "2.015";
+      window.rewardClicks = 0;
+      button.onclick = () => window.rewardClicks++;
+      button.onpointermove = () => {
+        window.kickTimer = setTimeout(() => {
+          button.setAttribute("aria-describedby", "kick-tip");
+          document.body.insertAdjacentHTML("beforeend", '<span role="tooltip" id="kick-tip">' + window.kickPoints + ' Pontos de canal</span>');
+        }, 100);
+      };
+      button.onpointerleave = () => {
+        clearTimeout(window.kickTimer);
+        document.getElementById("kick-tip")?.remove();
+        button.removeAttribute("aria-describedby");
+      };
+    }`);
     await until(() => client.evaluate(`[document.querySelector('[data-platform="Kick"] .live-points strong'), document.querySelector("#live-points")]
-      .every(node => node.textContent === "2.415" && !node.title)`), "reported Kick points replace zero");
+      .every(node => node.textContent === "2.015" && !node.title)`), "reported Kick points replace zero", 25000);
     console.log("PASS add tile, Twitch switch and Kick balance fallback");
     const updateBalance = async (text, expected) => {
       await pages[1].player.evaluate(`document.querySelector('[data-testid="channel-points-button"]').textContent = ${JSON.stringify(text)}`);
@@ -281,20 +302,25 @@ export async function testLives({ client, click, value, until, deck, screenshot,
     await click('[data-platform="Kick"] .points-history');
     await until(() => client.evaluate("document.querySelector('#points-dialog').open"), "history dialog");
     assert.ok(await client.evaluate("document.querySelector('#points-chests').hidden"));
-    assert.equal(await client.evaluate("document.querySelector('#points-start').textContent"), "2.415");
+    assert.equal(await client.evaluate("document.querySelector('#points-start').textContent"), "2.015");
     assert.equal(await client.evaluate("document.querySelector('#points-gained').textContent"), "+0");
-    await updateBalance("2.425", "2.425");
-    await updateBalance("2.400", "2.400");
-    await updateBalance("2.420", "2.420");
+    await kickPage.evaluate('window.kickPoints = "2.025"');
+    await until(() => client.evaluate("document.querySelector('#points-last').textContent === '2.025'"), "Kick refresh while the visible value remains 2 mil", 30000);
+    assert.equal(await client.evaluate("document.querySelector('#points-gained').textContent"), "+10");
+    assert.ok(await kickPage.evaluate('document.hidden && window.rewardClicks === 0 && !document.getElementById("kick-tip")'));
+    await screenshot("kick-saldo.png");
+    console.log("PASS Kick abbreviated balance, accurate background refresh, reward animation excluded and no clicks");
+    await updateBalance("2.000", "2.000");
+    await updateBalance("2.020", "2.020");
     assert.equal(await client.evaluate("document.querySelector('#points-gained').textContent"), "+30");
     assert.equal(await client.evaluate("document.querySelectorAll('#points-changes li').length"), 3);
     assert.equal(await client.evaluate("readPointHistory().get(selectedGame).gained"), 30);
     await screenshot("historico.png");
     await click("#points-dialog [data-action=resetPoints]");
-    assert.equal(await client.evaluate("document.querySelector('#points-start').textContent"), "2.420");
+    assert.equal(await client.evaluate("document.querySelector('#points-start').textContent"), "2.020");
     assert.equal(await client.evaluate("document.querySelector('#points-gained').textContent"), "+0");
     assert.equal(await client.evaluate("document.querySelectorAll('#points-changes li').length"), 0);
-    await updateBalance("2.430", "2.430");
+    await updateBalance("2.030", "2.030");
     await click("#points-dialog [data-action=close]");
     assert.equal(await client.evaluate("document.querySelector('[data-platform=Kick] .points-history strong').textContent"), "+10");
     assert.equal(await client.evaluate("document.querySelector('[data-platform=Twitch] .points-history strong').textContent"), "≈+0");
@@ -303,23 +329,96 @@ export async function testLives({ client, click, value, until, deck, screenshot,
     const chestCount = () => client.evaluate("document.querySelector('#points-chests strong').textContent");
     assert.equal(await chestCount(), "≈1");
     assert.equal(await client.evaluate("document.querySelector('#points-changes .chest').textContent"), "≈ Baú coletado");
-    await pages[0].player.evaluate("document.querySelector('[data-test-selector=copo-balance-string]').textContent='1.200'");
-    await until(() => client.evaluate("gameStatus.get(document.querySelector('#points-dialog').dataset.id).playback.points === '1.200'"), "exact balance");
+    const twitchPage = pages[0].player;
+    assert.deepEqual(await twitchPage.evaluate(`(() => {
+      const label = document.querySelector('[data-test-selector=copo-balance-string]');
+      const status = window[Symbol.for("GhostDeck.liveStatus")];
+      const values = ["42", "0 Bit, 42 Points", "0", "42.840"].map(value => {
+        label.title = value;
+        return status().points;
+      });
+      label.removeAttribute("title");
+      return values;
+    })()`), ["42,8\u00a0mil", "42,8\u00a0mil", "42,8\u00a0mil", "42.840"]);
+    assert.deepEqual(await client.evaluate(`(() => {
+      const id = document.querySelector("#points-dialog").dataset.id;
+      const original = pointHistory.get(id);
+      try {
+        pointHistory.delete(id);
+        for (const points of ["48.560", "48.630", "48", "48", "48.630", "0", "48.640", "48,6 mil", "48.690"])
+          recordPoints(id, {points});
+        const fresh = pointHistory.get(id);
+        pointHistory.set(id, { ...original, start: 48560, last: 48690, gained: 48712, gainsVersion: undefined,
+          changes: Array.from({length: 5}, () => ({ at: Date.now(), delta: 10 })) });
+        savePointHistory();
+        const repaired = readPointHistory().get(id);
+        migratePointGains(repaired);
+        const spent = {start: 2015, last: 2020, gained: 30, changes: [{delta: 20}, {delta: -25}, {delta: 10}]};
+        migratePointGains(spent);
+        return [fresh.last, fresh.gained, fresh.changes.map(c => c.delta), repaired.gained,
+          repaired.previousGained, repaired.chests, spent.gained];
+      } finally {
+        pointHistory.set(id, original);
+        savePointHistory();
+        renderPointHistory();
+      }
+    })()`), [48690, 130, [50, 10, 70], 130, 48712, 1, 30]);
+    console.log("PASS truncated balances, transient zero, old inflated earnings, real spending and chest preservation");
+    await twitchPage.evaluate(`{
+      const label = document.querySelector('[data-test-selector=copo-balance-string]');
+      const button = document.createElement("button");
+      button.id = "points";
+      label.replaceWith(button);
+      button.append(label);
+      label.innerHTML = '<span title="42840">42,8&nbsp;mil</span>';
+      button.setAttribute("aria-label", "Saldos de Pontos e Bits");
+      document.body.insertAdjacentHTML('beforeend', '<div role="tooltip">9.999 Pontos de canal</div>');
+    }`);
+    const lastPoints = () => client.evaluate("document.querySelector('#points-last').textContent");
+    const gains = () => client.evaluate("document.querySelector('#points-gained').textContent");
+    await until(async () => await lastPoints() === "42.840", "full nested title");
+    assert.equal(await client.evaluate("document.querySelector('[data-platform=Twitch] .live-points strong').textContent"), "42.840");
+    assert.equal(await gains(), "+0", "refining a rounded balance cannot give free points");
+    await twitchPage.evaluate(`{
+      const button = document.querySelector("#points");
+      const label = button.firstElementChild.cloneNode(true);
+      label.innerHTML = "42,8&nbsp;mil";
+      button.replaceChildren(label);
+      button.onmouseover = () => {
+        window.tooltipTimer = setTimeout(() => {
+          document.body.insertAdjacentHTML("beforeend", '<div role="tooltip" class="ReactModal__Content" id="exact"><span>0 Bit</span> ,&nbsp; <span>42.850 Example Points</span></div>');
+        }, 70);
+      };
+      button.onmouseout = () => {clearTimeout(window.tooltipTimer); document.querySelector("#exact")?.remove()};
+    }`);
+    await until(async () => await lastPoints() === "42.850", "combined Twitch Bits and channel points tooltip", 25000);
+    assert.equal(await gains(), "+10");
+    assert.ok(await twitchPage.evaluate("!document.querySelector('#exact') && document.hidden"));
+    assert.equal(await twitchPage.evaluate(`(() => {
+      document.querySelector("#points").setAttribute("aria-label", "1.500 Bits, 42.850 Moedas");
+      return window[Symbol.for('GhostDeck.liveStatus')]().points;
+    })()`), "42.850", "Bits must not affect channel points");
+    await twitchPage.evaluate(`document.querySelector("#points").setAttribute("aria-label", "42.855 Pontos de canal")`);
+    await until(async () => await lastPoints() === "42.855", "full accessible label");
+    assert.equal(await gains(), "+15");
+    await screenshot("saldo-exato.png");
+    console.log("PASS Twitch title, dynamic tooltip, accessible label and exact history without rounding gains");
     await click("#points-dialog [data-action=resetPoints]");
+    assert.equal(await gains(), "+0");
     assert.equal(await chestCount(), "0");
     await client.evaluate("recordPoints(document.querySelector('#points-dialog').dataset.id, gameStatus.get(document.querySelector('#points-dialog').dataset.id).playback)");
     assert.equal(await chestCount(), "0", "reset prevents replay");
-    await pages[0].player.evaluate(`{
+    await twitchPage.evaluate(`{
       const chest = document.createElement("button");
       chest.className = "claimable-bonus";
       document.body.append(chest);
       chest.click();
       chest.remove();
     }`);
-    assert.equal(await pages[0].player.evaluate("window[Symbol.for('GhostDeck.liveStatus')]().chestAt"), await client.evaluate("gameStatus.get(document.querySelector('#points-dialog').dataset.id).playback.chestAt"));
-    await pages[0].player.evaluate("document.querySelector('[data-test-selector=copo-balance-string]').textContent='1.250'");
+    assert.equal(await twitchPage.evaluate("window[Symbol.for('GhostDeck.liveStatus')]().chestAt"), await client.evaluate("gameStatus.get(document.querySelector('#points-dialog').dataset.id).playback.chestAt"));
+    await twitchPage.evaluate(`document.querySelector("#points").setAttribute("aria-label", "42.905 Pontos de canal")`);
+    await until(async () => await gains() === "+50", "Twitch gains after history reset");
     await until(async () => await chestCount() === "1", "manual Twitch chest");
-    assert.equal(await client.evaluate("document.querySelector('#points-gained').textContent"), "+50");
     assert.equal(await client.evaluate("document.querySelectorAll('#points-changes .chest').length"), 1);
     await screenshot("baus.png");
     await click("#points-dialog [data-action=close]");
@@ -374,6 +473,7 @@ export async function testLives({ client, click, value, until, deck, screenshot,
       await until(() => client.evaluate("!document.querySelector('#live-dialog').open"), "add channel to profile");
       const extra = (await deck("state")).accounts.at(-1);
       assert.equal(extra.groupId === primary.id, shared);
+      assert.equal((await deck("state")).groups.find(group => group.id === extra.groupId).twitchAutoClaim, shared);
       const target = await findTarget("Perfis", (address, page) => !pages.some(p => p.url === page.webSocketDebuggerUrl)
         && (address === extra.url || address === "about:blank" || address.startsWith("chrome-error:")), "additional live");
       const player = new DebugPage(target.webSocketDebuggerUrl);

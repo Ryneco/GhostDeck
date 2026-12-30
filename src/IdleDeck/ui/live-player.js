@@ -213,13 +213,128 @@
     return account ? true : null;
   }
 
-  function balance() {
-    const label = document.querySelector(twitch ?
-      '[data-test-selector="copo-balance-string"], [data-test-selector="community-points-summary"] [data-a-target="balance-string"]' :
-      '[data-testid="channel-points-button"], [data-testid="channel-points-balance"]');
-    if (!label) return null;
+  const tooltipSelector = twitch ? '[role="tooltip"], .tw-tooltip, [data-a-target="tw-tooltip-label"]'
+    : '[role="tooltip"], .z-tooltip';
+  const pointNames = /(?:channel points?|pontos? (?:de|do) canal|puntos? del canal|points?|pontos?|puntos?)/iu;
+  const exactBalance = new RegExp('^(?:' + pointNames.source + '\\s*:?\\s*)?(\\d+(?:[.,\\s]\\d{3})*)(?:\\s*' + pointNames.source + ')?$', 'iu');
+
+  // The combined Twitch wallet reads "0 Bit ,  42.850 <channel currency>".
+  // Split at the unit, never at a numeric separator (e.g. "1,000 Bits").
+  const bitsPrefix = /^\d[\d.,\s]*(?:mil|k|m)?\s*bits?\s*[,·•|]\s*/iu;
+  const namedBalance = /^(\d+(?:[.,\s]\d{3})*)\s+(?!bits?\b|(?:mil|mi|mn|mio|milhões|[kmb])(?:\s|$))(.{1,100})$/iu;
+  function fullAmount(text, portal = false) {
+    if (!text) return null;
+    const value = text.replace(/\s+/gu, " ").trim();
+    const points = value.replace(bitsPrefix, "");
+    const combined = value !== points;
+    if (portal && !combined && !pointNames.test(points)) return null;
+    let match = points.match(exactBalance);
+    if (!match && (combined || /\b(?:points?|pontos?|puntos?)$/iu.test(points)))
+      match = points.match(namedBalance);
+    return match && match[1].length <= 24 ? match[1] : null;
+  }
+
+  // Read only the balance control and its own accessible description.
+  function controlAmount(label, scope) {
+    const visible = fullAmount(label.textContent);
+    if (visible) return visible;
+    const nodes = new Set([label, ...label.querySelectorAll('[title], [aria-label], [aria-describedby]')]);
+    for (let node = label; node !== scope && node.parentElement; node = node.parentElement)
+      nodes.add(node.parentElement);
+    for (const node of nodes) {
+      const amount = fullAmount(node.title) ?? fullAmount(node.getAttribute("aria-label"));
+      if (amount) return amount;
+      for (const id of (node.getAttribute("aria-describedby") ?? "").split(/\s+/)) {
+        const description = id && document.getElementById(id);
+        const described = description && fullAmount(description.textContent);
+        if (described) return described;
+      }
+    }
+    const wrapper = twitch ? scope.closest('[data-test-selector="community-points-summary"], .community-points-summary') ?? scope : scope;
+    return fullAmount(wrapper.querySelector(tooltipSelector)?.textContent);
+  }
+
+  // A partially rendered tooltip can contain just "48" beside "48,6 mil".
+  // Allow for rounding and a lagging compact label, but reject incompatible totals.
+  function matchesCompact(short, amount) {
+    const match = /^(\d+)(?:[.,](\d+))?\s*(milhões|mio|mil|mi|mn|k|m|b)\b/iu.exec(short);
+    if (!match) return true;
+    const [, whole, fraction = "", unit] = match;
+    const scale = /^(mil|k)$/i.test(unit) ? 1e3 : /^b$/i.test(unit) ? 1e9 : 1e6;
+    const compact = Number(whole + "." + fraction) * scale;
+    const exact = Number(amount.replace(/[.,\s]/g, ""));
+    const tolerance = fraction ? 2 * scale / 10 ** fraction.length : scale;
+    return Math.abs(exact - compact) < tolerance;
+  }
+
+  let tooltipSample;
+  async function readTooltip(sample, button) {
+    const { label } = sample;
+    const existing = new Set(document.querySelectorAll(tooltipSelector));
+    const hover = (enter) => {
+      const type = enter ? "over" : "out";
+      label.dispatchEvent(new PointerEvent("pointer" + type, { bubbles: true, pointerType: "mouse" }));
+      label.dispatchEvent(new MouseEvent("mouse" + type, { bubbles: true, view: window }));
+      button.dispatchEvent(new MouseEvent(enter ? "mouseenter" : "mouseleave", { view: window }));
+      // Kick opens its tooltip on pointer movement, even when the total is unchanged.
+      if (!twitch) button.dispatchEvent(new PointerEvent(enter ? "pointermove" : "pointerleave",
+        { bubbles: true, pointerType: "mouse", isPrimary: true }));
+    };
+    const read = () => {
+      const local = controlAmount(label, button);
+      if (local && matchesCompact(sample.short, local)) return local;
+      // Portals can live outside the points button. Ignore unrelated open tips.
+      for (const tip of document.querySelectorAll(tooltipSelector)) {
+        if (existing.has(tip)) continue;
+        const value = fullAmount(tip.textContent, true);
+        if (value && matchesCompact(sample.short, value)) return value;
+      }
+    };
+    try {
+      hover(true);
+      for (const ms of twitch ? [0, 200, 550] : [0, 250, 650, 400]) {
+        if (ms) await delay(ms);
+        if (!label.isConnected || sample !== tooltipSample || sample.path !== location.pathname) return;
+        const amount = read();
+        if (amount) { sample.amount = amount; return; }
+      }
+      sample.amount = null;
+    } finally {
+      if (!button.matches(":hover")) hover(false);
+      sample.pending = false;
+      sample.next = Date.now() + (sample.amount ? 12000 : 30000);
+    }
+  }
+
+  function balance(refresh = false) {
+    // Kick places the temporary "+N" animation beside the compact value.
+    const label = twitch
+      ? document.querySelector('[data-test-selector="copo-balance-string"], [data-test-selector="community-points-summary"] [data-a-target="balance-string"]')
+      : document.querySelector('[data-testid="channel-points-value"], [data-testid="channel-points-balance"]') ??
+        document.querySelector('[data-testid="channel-points-button"]');
+    if (!label) { tooltipSample = null; return null; }
+    const button = label.closest('button, [role="button"]') ?? label.closest(twitch
+      ? '[data-test-selector="community-points-summary"], .community-points-summary'
+      : '[data-testid="channel-points-button"]') ?? label;
+    const short = label.textContent.trim();
+    const exact = controlAmount(label, button);
+    if (exact && matchesCompact(short, exact)) {
+      if (tooltipSample?.label === label && tooltipSample.short === short) tooltipSample.amount = exact;
+      else tooltipSample = null;
+      return exact;
+    }
+    if (/^\d/.test(short) && /\p{L}/u.test(short)) {
+      if (tooltipSample?.label !== label || tooltipSample.path !== location.pathname || tooltipSample.short !== short)
+        tooltipSample = { label, path: location.pathname, short, next: 0 };
+      const sample = tooltipSample;
+      if (refresh && !sample.pending && Date.now() >= sample.next && !button.matches(":hover") && !busyWithPage()) {
+        sample.pending = true;
+        void readTooltip(sample, button).catch(() => {});
+      }
+      if (sample.amount) return sample.amount;
+    }
     // Preserve platform abbreviations and locale. Never turn an unavailable balance into zero.
-    for (const value of [label.title, label.getAttribute("aria-label"), label.textContent]) {
+    for (const value of [short, label.title, label.getAttribute("aria-label")]) {
       const amount = value?.trim().match(/^(\d[\d.,\s]*(?:k|m|b|mil|mi|mn|mio|milhões)?)\s*(?:points?|pontos?|puntos?)?$/iu);
       if (amount && amount[1].length <= 24) return amount[1].trim();
     }
@@ -239,6 +354,7 @@
     claimedButton = button;
     lastClaim = Date.now();
     pendingChest = { path: location.pathname, at: lastClaim, before: balance(), missing: 0 };
+    if (tooltipSample) tooltipSample.next = 0;
   }, true);
 
   function bonusAvailable(collect, points, loggedIn) {
@@ -300,12 +416,12 @@
       } else if (performance.now() - current.advancedAt > 25000) state = "buffering";
     }
     const playing = state === "playing";
-    const points = balance();
+    const points = balance(true);
     const loggedIn = signedIn();
     return { state, signedIn: loggedIn, height: offline ? 0 : video?.videoHeight ?? 0, target: current?.target ?? 0,
       retryBlocked: !playing && busyWithPage(),
       playing, audio: !!video && !video.muted && video.volume > 0,
-      points, bonus: bonusAvailable(playing && autoClaim === true, points, loggedIn),
+      points, bonus: bonusAvailable(playing && loggedIn !== false && autoClaim === true, points, loggedIn),
       chestAt: collectedChest?.path === location.pathname ? collectedChest.at : null,
       chestEstimated: collectedChest?.estimated === true };
   };

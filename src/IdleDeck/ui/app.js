@@ -54,6 +54,7 @@ let ignoreTabClickUntil = 0;
 const resourceHistory = new Map();
 const pointHistoryKey = "idledeck.livePoints";
 const pointHistory = readPointHistory();
+const pendingBalances = new WeakMap();
 const paintedCharts = new WeakMap();
 let countFormat = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 });
 const openGames = new Set();
@@ -88,7 +89,7 @@ bridge?.addEventListener("message", ({ data }) => {
   if (data.event === "gameStatus") {
     gameStatus = new Map(data.games.map((game) => [game.id, game]));
     for (const game of data.games) {
-      if (game.playback?.points && accountsById.get(game.id)?.live) recordPoints(game.id, game.playback);
+      if (accountsById.get(game.id)?.live) recordPoints(game.id, game.state === "ready" ? game.playback : null);
     }
     savedActivity = new Map(data.activity.map((activity) => [activity.accountId, activity]));
     if (data.sampled) for (const game of data.games) collectResources(game);
@@ -247,6 +248,7 @@ function readLayout() {
       section: ["games", "lives"].includes(saved.section) ? saved.section : null,
       lastGroups: { games: saved.lastGroups?.games, lives: saved.lastGroups?.lives },
       liveDetails: saved.liveDetails === true,
+      narutoDismissed: saved.narutoDismissed === true,
       liveMode: ["grid", "single"].includes(saved.liveMode) ? saved.liveMode : "eco",
       activeTab: typeof saved.activeTab === "string" ? saved.activeTab : "",
       activeGroup: typeof saved.activeGroup === "string" ? saved.activeGroup : null,
@@ -292,7 +294,8 @@ function accountGroup(group) {
   const card = element("section", "account-group");
   const header = element("header", "account-group-header");
   const mark = element("span", "account-group-mark");
-  mark.append(icon("folder"));
+  mark.setAttribute("aria-hidden", "true");
+  mark.append(element("span", "group-shortcut-label"), faviconImage());
   const title = button("focusGroup", "", "quiet");
   title.classList.add("group-title");
   title.dataset.groupId = group.id;
@@ -373,12 +376,12 @@ function updateGroupFavicons() {
   const first = new Map();
   for (const id of layout.tabOrder) {
     const account = accountsById.get(id);
-    if (!account || !openGames.has(id)) continue;
+    if (!account || account.live || !openGames.has(id) || !favicons.has(id)) continue;
     const groupId = accountGroupId(account);
-    if (!first.has(groupId)) first.set(groupId, id);
+    if (!first.has(groupId)) first.set(groupId, favicons.get(id));
   }
-  for (const control of $("#group-shortcuts").children)
-    setFavicon(control.querySelector(".site-favicon"), favicons.get(first.get(control.dataset.groupId)));
+  for (const control of document.querySelectorAll(".group-title, .group-shortcut"))
+    setFavicon(control.querySelector(".site-favicon"), first.get(control.dataset.groupId));
 }
 
 function renderAccounts(accounts, focused) {
@@ -412,7 +415,7 @@ function renderAccounts(accounts, focused) {
       editGroup.setAttribute("aria-label", editGroup.title);
     }
     card.classList.toggle("is-live", streams);
-    if (streams) setText(title.querySelector(".account-group-mark"), initials(group.name));
+    setText(title.querySelector(".group-shortcut-label"), initials(group.name));
     const add = card.querySelector(".group-add");
     add.hidden = streams;
     add.lastChild.data = t("Nova conta");
@@ -435,7 +438,7 @@ function renderAccounts(accounts, focused) {
     });
   });
   reconcile($("#group-shortcuts"), groups.values(), (group) => {
-    const control = button(streams ? "focusGroup" : "openGroupMenu", "", "icon", group.id ? undefined : "folder");
+    const control = button(streams ? "focusGroup" : "openGroupMenu", "", "icon");
     control.classList.add("group-shortcut");
     control.dataset.groupId = group.id;
     if (!streams) {
@@ -443,13 +446,12 @@ function renderAccounts(accounts, focused) {
       control.setAttribute("aria-controls", "group-menu");
       control.setAttribute("aria-expanded", "false");
     }
-    if (group.id) control.append(element("span", "group-shortcut-label"));
-    control.append(faviconImage());
+    control.append(element("span", "group-shortcut-label"), faviconImage());
     return control;
   }, (control, group) => {
     control.title = group.name;
     control.setAttribute("aria-label", group.name);
-    if (group.id) setText(control.firstElementChild, initials(group.name));
+    setText(control.firstElementChild, initials(group.name));
   });
   updateGroupFavicons();
   const archived = sectionArchives().length;
@@ -589,7 +591,7 @@ function updateGameStatus(updateAccounts = true) {
     if (!$("#live-summary").hidden) {
       const playback = game?.state === "ready" ? game.playback : null;
       setText($("#live-resolution"), playback?.height ? playback.height + "p" : "—");
-      renderLivePoints($("#live-points"), playback?.points);
+      renderLivePoints($("#live-points"), playback?.points, detailId);
       renderPointButton($("#live-summary .points-history"), detailId);
       setText($("#live-playback"), playback?.state === "paused" ? t("Inicie a reprodução no canal.") :
         !playback?.playing ? livePlaybackLabel(playback) :
@@ -1637,10 +1639,11 @@ const actions = {
     const id = $("#points-dialog").dataset.id;
     const item = pointHistory.get(id);
     if (!item) return;
-    const points = gameStatus.get(id)?.playback?.points;
     const since = Date.now();
+    pendingBalances.delete(item);
+    delete item.previousGained;
     Object.assign(item, { start: item.last, since, gained: 0, changes: [], chests: 0, lastChestAt: since,
-      approximate: points ? parsePoints(points)?.approximate ?? item.approximate : item.approximate, estimatedChests: false });
+      approximate: item.lastApproximate ?? item.approximate, estimatedChests: false });
     savePointHistory();
     renderPointHistory();
     updateGameStatus();
@@ -1671,6 +1674,21 @@ const actions = {
   toggleToolbar: () => togglePanel("toolbar"),
   extensions: (control) => showExtensions(control.dataset.id),
   data: () => invoke("openData"),
+  openNarutoIdle: async () => {
+    closeGroupMenu();
+    const data = await invoke("openNarutoIdle");
+    applySnapshot(data);
+    await playAccount(data.createdId);
+    $(layout.library ? ".group-title[aria-current=true]" : ".group-shortcut[aria-current=true]")
+      ?.scrollIntoView({ block: "nearest" });
+  },
+  dismissNaruto: () => {
+    layout.narutoDismissed = true;
+    for (const banner of document.querySelectorAll(".naruto-banner")) banner.hidden = true;
+    saveLayout();
+    const tools = layout.library ? ".rail-footer" : ".group-rail-tools";
+    $(`${tools} button:not([hidden])`).focus({ preventScroll: true });
+  },
   support: () => {
     if (language !== "pt-BR") return;
     $("#support-error").hidden = true;
@@ -2007,11 +2025,47 @@ function showLiveOptions(control) {
 
 $("#live-board").addEventListener("scroll", () => $("#live-options").hidePopover(), { passive: true });
 
+function migratePointGains(item) {
+  if (item.gainsVersion === 2) return;
+  item.gainsVersion = 2;
+  // Only five events survive in older histories. Work backwards from the last
+  // balance and keep genuine purchases, even when the net increase is smaller.
+  let balance = item.last;
+  let spent = 0;
+  const changes = item.changes.filter(change => Number.isSafeInteger(change?.delta));
+  for (let i = 0; i < changes.length; i++) {
+    const rise = changes[i], drop = changes[i + 1];
+    const low = balance - rise.delta;
+    if (balance >= 1000 && rise.delta > 0 && drop?.delta === -rise.delta &&
+        (low === 0 || low === Math.floor(balance / 1000)) && rise.at - drop.at <= 30000) {
+      item.previousGained ??= item.gained;
+      item.gained -= rise.delta;
+      item.changes = item.changes.filter(event => event !== rise && event !== drop);
+      i++;
+      continue;
+    }
+    spent += Math.max(0, -rise.delta);
+    balance = low;
+  }
+  // A truncated reading may already have scrolled out of the list. Only
+  // reconstruct an old total when the unexplained loss matches a fall to
+  // zero or the thousands prefix, with the balance still near its start.
+  const unexplained = item.gained - (item.last - item.start) - spent;
+  if (item.changes.length === 5 && item.start >= 1000 && balance >= item.start &&
+      balance <= item.start * 1.05 && unexplained >= item.start - Math.floor(balance / 1000) &&
+      unexplained <= balance) {
+    item.previousGained ??= item.gained;
+    item.gained -= unexplained;
+  }
+}
+
 function readPointHistory() {
   try {
     const saved = JSON.parse(localStorage.getItem(pointHistoryKey) || "[]");
-    return new Map(saved.filter(([, item]) => Number.isSafeInteger(item?.last) &&
+    const history = new Map(saved.filter(([, item]) => Number.isSafeInteger(item?.last) &&
       Number.isSafeInteger(item.start) && Number.isSafeInteger(item.gained) && Array.isArray(item.changes)));
+    for (const item of history.values()) migratePointGains(item);
+    return history;
   } catch { return new Map(); }
 }
 
@@ -2030,18 +2084,52 @@ function parsePoints(label) {
   return Number.isSafeInteger(amount) ? { amount, approximate: !!unit } : null;
 }
 
+function confirmedBalance(item, amount, delta) {
+  // Several UI updates can repeat one player sample. Wait across player polls,
+  // and across a tooltip refresh for large jumps or a near-empty wallet.
+  const large = Math.abs(delta) >= Math.max(1000, item.last / 2);
+  if (!large && delta >= 0) {
+    pendingBalances.delete(item);
+    return true;
+  }
+  const pending = pendingBalances.get(item);
+  const now = performance.now();
+  if (pending?.amount !== amount) {
+    pendingBalances.set(item, { amount, since: now });
+    return false;
+  }
+  if (now - pending.since < (large ? 16000 : 4000)) return false;
+  pendingBalances.delete(item);
+  return true;
+}
+
 function recordPoints(id, playback) {
-  if (!playback?.points || playback.signedIn === false) return false;
-  const sample = parsePoints(playback.points);
-  if (!sample) return false;
+  const previous = pointHistory.get(id);
+  const sample = playback?.points && playback.signedIn !== false && parsePoints(playback.points);
+  if (!sample) {
+    if (previous) pendingBalances.delete(previous);
+    return false;
+  }
   const { amount, approximate } = sample;
   const account = accountsById.get(id);
-  const previous = pointHistory.get(id);
-  const item = previous ?? { url: account.url, start: amount, last: amount, since: Date.now(), gained: 0, changes: [], approximate };
-  const delta = amount - item.last;
+  const item = previous ?? { url: account.url, start: amount, last: amount, since: Date.now(), gained: 0, changes: [], approximate, gainsVersion: 2 };
+  // Old histories stored only the overall precision. Switching from 1.7K to
+  // 1,730 establishes a precise baseline, not a 30-point reward.
+  const wasRounded = item.lastApproximate ?? item.approximate;
+  const refined = wasRounded && !approximate;
+  const difference = wasRounded === approximate ? amount - item.last : 0;
+  const delta = confirmedBalance(item, amount, difference) ? difference : 0;
   // The player repeats the latest collection on every status tick.
   const chest = playback.chestAt > (item.lastChestAt ?? 0) && livePlatform(account) === "Twitch";
-  if (previous && !delta && !chest) return false;
+  if (previous && !delta && !chest && !refined) return false;
+  if (refined) {
+    if (item.start === item.last && !item.gained && !item.changes.some(change => change.delta)) {
+      item.start = amount;
+      item.approximate = false;
+    }
+    item.last = amount;
+  }
+  item.lastApproximate = wasRounded && approximate;
   if (delta) {
     item.last = amount;
     item.approximate ||= approximate;
@@ -2094,20 +2182,28 @@ function renderPointHistory() {
     return row;
   }));
   setText($("#points-note"), t("Os ganhos somam os aumentos observados no saldo.") +
+    (item?.previousGained != null ? " " + t("O total anterior foi estimado a partir dos saldos e gastos registrados.") : "") +
     (item?.approximate ? " " + t("Valores aproximados porque o canal abrevia o saldo.") : ""));
   dialog.querySelector('[data-action="resetPoints"]').hidden = !item;
 }
 
-function renderLivePoints(node, points) {
+function renderLivePoints(node, points, id) {
+  const item = pointHistory.get(id);
+  if (item && pendingBalances.has(item)) {
+    setText(node, (item.lastApproximate ? "≈" : "") + countFormat.format(item.last));
+    node.removeAttribute("title");
+    return;
+  }
   const missing = points == null || points === "";
-  setText(node, missing ? "0" : points);
+  const sample = missing ? null : parsePoints(points);
+  setText(node, missing ? "0" : sample && !sample.approximate ? countFormat.format(sample.amount) : points);
   if (missing) node.title = t("Saldo ainda não informado pelo canal.");
   else node.removeAttribute("title");
 }
 
 function renderLiveBoard(profile, accounts) {
   setText($("#live-board-title"), profile?.name ?? t("Lives"));
-  $("#live-claim").checked = Boolean(profile?.autoClaim);
+  $("#live-claim").checked = profile?.twitchAutoClaim === true;
   $(".claim-option").hidden = !accounts.some(a => livePlatform(a) === "Twitch");
   reconcile($("#live-rows"), accounts, (account) => {
     const row = element("article", "live-row");
@@ -2219,7 +2315,7 @@ function updateLiveRows() {
     setText(row.querySelector(".live-quality"), playback?.height ? playback.height + "p" : "");
     setText(row.querySelector(".live-bonus"), playback?.bonus ? t("Baú disponível") : "");
     void refreshLivePreview(row, id, playing);
-    renderLivePoints(row.querySelector(".live-points strong"), playback?.points);
+    renderLivePoints(row.querySelector(".live-points strong"), playback?.points, id);
     renderPointButton(row.querySelector(".points-history"), id);
     setText(row.querySelector(".live-ram strong"), usageText(status?.usage, true));
     setText(row.querySelector(".live-cpu strong"), usageText(status?.usage, false));
@@ -2235,7 +2331,7 @@ $("#live-claim").addEventListener("change", async (event) => {
   try {
     applySnapshot(await invoke("setAutoClaim", { profile, enabled: control.checked }));
   } catch (error) {
-    control.checked = groupsById.get(selectedGroup)?.autoClaim ?? false;
+    control.checked = groupsById.get(selectedGroup)?.twitchAutoClaim === true;
     setText(errorLabel, t(error.message));
     errorLabel.hidden = false;
   } finally { control.disabled = false; }
@@ -2426,6 +2522,7 @@ async function initialize() {
     const [data] = await Promise.all([invoke("state"), loadTranslations()]);
     applyLanguage(data.language);
     applyTheme(data.theme);
+    for (const banner of document.querySelectorAll(".naruto-banner")) banner.hidden = !!layout.narutoDismissed;
     const version = $("#app-version");
     setText(version, data.appVersion ?? "");
     version.hidden = !data.appVersion;

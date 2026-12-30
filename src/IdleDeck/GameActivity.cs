@@ -437,7 +437,7 @@ internal sealed partial class GameWorkspace
         {
             var background = session.Window is null && !placements.ContainsKey(session.Id);
             var playback = await LiveChannel.ReadAsync(session.View.CoreWebView2, session.StartupUrl,
-                store.LiveGroup(session.Id)?.AutoClaim == true, background);
+                store.LiveGroup(session.Id)?.TwitchAutoClaim == true, background);
             if (session.Closing || session.View.IsDisposed || session.NavigationId != navigation || session.Pausing || session.Paused) return;
             var previous = session.Playback;
             session.Playback = playback;

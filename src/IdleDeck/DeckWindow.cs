@@ -21,6 +21,7 @@ internal sealed class DeckWindow : Form
         ["/translations.json"] = "application/json; charset=utf-8",
         ["/ghostdeck.png"] = "image/png",
         ["/ghostdeck-symbol.png"] = "image/png",
+        ["/naruto-idle.jpg"] = "image/jpeg",
         ["/hero.jpg"] = "image/jpeg"
     };
     private static readonly string[] Colors = ["ember", "violet", "ocean", "fern", "ochre", "rose"];
@@ -359,7 +360,7 @@ internal sealed class DeckWindow : Form
                 var profile = LiveProfile(payload);
                 if (!payload.TryGetProperty("enabled", out var claim) || claim.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                     throw new ArgumentException("Ação desconhecida.");
-                store.SaveGroup(profile with { AutoClaim = claim.GetBoolean() });
+                store.SaveGroup(profile with { TwitchAutoClaim = claim.GetBoolean() });
                 return Snapshot();
             case "archiveAccount": return await SetArchived(Id(payload), true);
             case "restoreAccount": return await SetArchived(Id(payload), false);
@@ -410,6 +411,9 @@ internal sealed class DeckWindow : Form
             case "openData":
                 using (Process.Start(new ProcessStartInfo(store.DataPath) { UseShellExecute = true })) { }
                 break;
+            case "openNarutoIdle":
+                CheckGroupDeletion();
+                return Snapshot(store.GetOrAddFeaturedGame("Naruto IDLE", "https://narutoidleonline.com/?ref=rynex"));
             case "openSupport" when AppLanguage.Current == "pt-BR":
                 try
                 {

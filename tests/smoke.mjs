@@ -256,7 +256,88 @@ async function add(name, url, groupId) {
 
 const log = (message) => console.log(`PASS ${message}`);
 try {
-  if (process.argv.includes("--support")) {
+  if (process.argv.includes("--banner")) {
+    process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP narutoidleonline.com ~NOTFOUND"';
+    await start();
+    await client.evaluate(`(async () => {
+      const art = new Image();
+      art.src = "naruto-idle.jpg";
+      await art.decode();
+    })()`);
+    const group = await addGroup("Meus jogos");
+    await add("Teste", base + "?account=banner", group.id);
+    const target = await findTarget("Perfis", url => url === base + "?account=banner", "test game");
+    const gamePage = new DebugPage(target.webSocketDebuggerUrl);
+    const png = await readFile(new URL("../packaging/GhostDeckSymbol.png", import.meta.url), "base64");
+    await gamePage.evaluate(`document.head.insertAdjacentHTML("beforeend", '<link rel="icon" href="data:image/png;base64,${png}">')`);
+    await until(() => client.evaluate(`(() => {
+      const icons = [...document.querySelectorAll(".group-title .site-favicon, .group-shortcut .site-favicon")];
+      return icons.length === 2 && icons.every(icon => !icon.hidden && icon.naturalWidth && icon.src === icons[0].src);
+    })()`), "same game icon on both rails");
+    gamePage.socket.close();
+    for (const name of ["Teste 2", "Teste 3", "Teste 4"]) {
+      await add(name, base + "?account=" + encodeURIComponent(name), group.id);
+    }
+    await until(() => client.evaluate("openGames.size === 4"), "all four group accounts open", 25000);
+    const checkGroupHeader = async () => {
+      assert.ok(await client.evaluate(`(() => {
+        const title = document.querySelector(".group-title");
+        const count = title.querySelector(".account-group-count");
+        const icon = title.querySelector(".account-group-mark");
+        const name = title.querySelector(".account-group-name").getBoundingClientRect();
+        const badge = count.getBoundingClientRect();
+        return count.textContent === "4" && badge.left >= name.right && badge.left - name.right < 10 &&
+          badge.right <= title.getBoundingClientRect().right && getComputedStyle(icon).backgroundColor === "rgba(0, 0, 0, 0)";
+      })()`));
+    };
+    await checkGroupHeader();
+    const listHeight = () => client.evaluate("document.querySelector('#account-list').clientHeight");
+    await until(() => client.evaluate("document.querySelector('#naruto-banner').offsetHeight > 0"), "banner visible");
+    await screenshot("banner.png");
+    await click("#library [data-action=toggleLibrary]");
+    await until(() => client.evaluate("document.querySelector('.naruto-mini').offsetHeight > 0"), "compact banner");
+    await sleep(250);
+    await screenshot("compact.png");
+    await click(".naruto-mini .naruto-play");
+    const gameUrl = "https://narutoidleonline.com/?ref=rynex";
+    await until(() => client.evaluate(`accountsById.get(selectedGame)?.url === "${gameUrl}" && openGames.has(selectedGame)`), "open internal game with referral", 25000);
+    const state = await deck("state");
+    const naruto = state.accounts.find(account => account.url === gameUrl);
+    assert.equal(state.groups.find(g => g.id === naruto.groupId).name, "Naruto IDLE");
+    assert.equal(state.groups.length, 2);
+    assert.equal(state.accounts.length, 5);
+    await click("#group-rail [data-action=toggleLibrary]");
+    await click("#library [data-section=lives]");
+    await click("#naruto-banner .naruto-play");
+    await until(() => client.evaluate(`layout.section === "games" && selectedGame === "${naruto.id}" && !document.querySelector(".naruto-play").disabled`), "reuse from live section");
+    assert.equal((await deck("state")).accounts.length, 5);
+    assert.equal((await deck("state")).groups.length, 2);
+    for (const [locale, label] of [["en-US", "Play now"], ["es-ES", "Jugar ahora"], ["pt-BR", "Jogar agora"]]) {
+      await selectLanguage(locale);
+      assert.equal(await client.evaluate("document.querySelector('.naruto-cta').textContent.trim()"), label);
+    }
+    await client.evaluate("applyTheme('light')");
+    await client.command("Emulation.setDeviceMetricsOverride", {width: 740, height: 640, deviceScaleFactor: 1, mobile: false});
+    await click(".group-title");
+    await client.evaluate("document.querySelector('#account-list').scrollTop = 0");
+    await sleep(250);
+    await checkGroupHeader();
+    await screenshot("banner-light.png");
+    assert.ok(await listHeight() > 0);
+    await client.command("Emulation.clearDeviceMetricsOverride");
+    await sleep(250);
+    const before = await listHeight();
+    await click("#library [data-action=toggleLibrary]");
+    await click(".naruto-mini .naruto-close");
+    await click("#group-rail [data-action=toggleLibrary]");
+    assert.ok(await listHeight() > before);
+    assert.ok(await client.evaluate(`[...document.querySelectorAll(".naruto-banner")].every(b => b.hidden)`));
+    await stop();
+    await start();
+    assert.ok(await client.evaluate(`[...document.querySelectorAll(".naruto-banner")].every(b => b.hidden)`));
+    assert.equal((await deck("state")).accounts.filter(a => a.url === gameUrl).length, 1);
+    log("shared group icons, both banners, game group creation, referral URL, reuse, translations and persistent dismissal");
+  } else if (process.argv.includes("--support")) {
     process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP *.twitch.tv ~NOTFOUND, MAP kick.com ~NOTFOUND"';
     await start();
     // Keep external browser launches out of the test while exercising the modal.
@@ -266,6 +347,9 @@ try {
         ? Promise.resolve(++window.supportClicks) : originalInvoke(method, payload);`);
     const support = "[data-action=support]";
     const closeSupport = "#support-dialog [data-action=close]";
+    assert.equal(await client.evaluate("document.querySelector('#library [data-action=support] .rail-link-label').textContent"), "Apoiar");
+    assert.equal(await client.evaluate("document.querySelector('#group-rail [data-action=support]').getAttribute('aria-label')"), "Apoiar");
+    assert.equal(await client.evaluate("document.querySelector('#support-heading').lastChild.textContent"), "Apoiar");
     await click("#library " + support);
     await until(() => client.evaluate("document.querySelector('#support-dialog').open"), "support modal opens");
     assert.equal(await client.evaluate("window.supportClicks"), 0);
@@ -552,17 +636,19 @@ try {
     log("channel point gains persist after reset and restart");
     log("saved live channels and independent tab audio after restart");
     const legacyState = await deck("state");
+    assert.equal(legacyState.groups[0].twitchAutoClaim, true, "explicit opt-in survives restart");
     await stop();
     await useExecutable("legacy-live-profiles");
     await mkdir(data);
     const { accounts, groups } = legacyState;
-    await writeFile(join(data, "contas.json"), JSON.stringify({ accounts, groups: [{ id: groups[0].id, name: "Lives" }] }));
+    await writeFile(join(data, "contas.json"), JSON.stringify({ accounts, groups: [{ id: groups[0].id, name: "Lives", autoClaim: true }] }));
     await start();
     const migrated = await deck("state");
     assert.equal(migrated.groups.length, 2);
     for (const account of migrated.accounts) {
       const profile = migrated.groups.find(group => group.id === account.groupId);
       assert.equal(profile.liveProfileId, account.id);
+      assert.equal(profile.twitchAutoClaim, false, "legacy settings cannot enable chest collection");
     }
     log("legacy logins keep their original WebView2 profile IDs in separate profiles");
   } else await testWorkspace();

@@ -5,7 +5,8 @@ namespace IdleDeck;
 internal sealed record Account(Guid Id, string Name, string Url, string Color,
     DateTimeOffset? LastOpened = null, bool Archived = false, int Zoom = 100, bool Muted = false, Guid? GroupId = null, bool Live = false);
 
-internal sealed record AccountGroup(Guid Id, string Name, Guid? LiveProfileId = null, bool AutoClaim = false);
+// Ignore the retired autoClaim setting so existing profiles also require a fresh opt-in.
+internal sealed record AccountGroup(Guid Id, string Name, Guid? LiveProfileId = null, bool TwitchAutoClaim = false);
 
 internal sealed record InstalledExtension(Guid AccountId, ExtensionPackage Package, string? BoundRoot = null, bool? Enabled = null);
 
@@ -89,6 +90,24 @@ internal sealed class DeckStore
     }
 
     public Guid ProfileId(Guid id) => LiveGroup(id)?.LiveProfileId ?? id;
+
+    public Guid GetOrAddFeaturedGame(string name, string url)
+    {
+        var groups = State.Groups ?? [];
+        var existing = State.Accounts.FirstOrDefault(a => !a.Archived && !a.Live && a.Url == url
+            && groups.Any(g => g.Id == a.GroupId && g.LiveProfileId is null));
+        if (existing is not null) return existing.Id;
+
+        var group = groups.FirstOrDefault(g => g.LiveProfileId is null && g.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (group is null)
+        {
+            group = new AccountGroup(Guid.NewGuid(), name);
+            groups = [.. groups, group];
+        }
+        var account = new Account(Guid.NewGuid(), name, url, "ember", GroupId: group.Id);
+        Write(State with { Groups = groups, Accounts = [.. State.Accounts, account] });
+        return account.Id;
+    }
 
     public Guid AddLive(LiveChannel channel, bool muted, AccountGroup group)
     {

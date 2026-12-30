@@ -135,7 +135,10 @@ h1, h2, h3, p { margin: 0; }
 .group-shortcut-label { overflow: hidden; white-space: nowrap; }
 .site-favicon { display: block; flex: none; width: 16px; height: 16px; object-fit: contain; }
 .group-shortcut > .site-favicon { width: 24px; height: 24px; }
-.group-shortcut:has(> .site-favicon:not([hidden])) > :is(.group-shortcut-label, .icon),
+.group-shortcut:has(> .site-favicon:not([hidden])):not(:hover) { background: transparent; }
+.group-shortcut:has(> .site-favicon:not([hidden])):not(:hover, [aria-current]) { border-color: transparent; }
+.account-group-mark > .site-favicon { width: 21px; height: 21px; }
+:is(.account-group-mark, .group-shortcut):has(> .site-favicon:not([hidden])) > .group-shortcut-label,
 .desk-avatar:has(> .site-favicon:not([hidden])) > span { display: none; }
 .group-shortcut.button:hover { background: var(--raised); border-color: var(--strong-line); color: var(--text-strong); }
 .group-shortcut.button[aria-current="true"] { background: var(--theme-fill); border-color: var(--theme-line); color: var(--text-strong); }
@@ -200,7 +203,6 @@ h1, h2, h3, p { margin: 0; }
 .library-slot [data-section][aria-pressed="true"] { background: var(--theme-fill); color: var(--text-strong); border-color: var(--theme-line); }
 .account-group.is-live .account-group-header { border-radius: inherit; border-bottom: 0; padding-block: 7px; }
 .account-group.is-live:has([aria-current]) { border-color: var(--theme-line); }
-.account-group.is-live .account-group-mark { font-size: .7rem; font-weight: 700; }
 @media (max-width: 900px) {
   .library-sections .icon, .account-group.is-live .account-group-mark { display: none; }
 }
@@ -228,28 +230,33 @@ h1, h2, h3, p { margin: 0; }
 .group-title[aria-current="true"] { color: var(--text-strong); }
 .account-group-header > .group-title:not(:disabled):hover { background: transparent; }
 .account-group-mark {
+  font-size: .7rem;
+  font-weight: 700;
   width: 27px;
   height: 27px;
   flex: 0 0 27px;
   display: grid;
   place-items: center;
   border-radius: 7px;
-  background: #2c2c30;
-  color: #d2d2d7;
+  color: var(--muted);
 }
 .account-group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .76rem; font-weight: 690; }
 .account-group-count {
   flex: none;
-  margin-left: auto;
-  min-width: 20px;
-  padding: 2px 4px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--rail);
+  min-width: 18px;
+  padding-inline: 5px;
+  border-radius: 999px;
   color: var(--muted);
+  background: color-mix(in srgb, currentColor 11%, transparent);
   text-align: center;
-  font-size: .66rem;
+  font-size: .6875rem;
+  font-weight: 650;
+  line-height: 18px;
   font-variant-numeric: tabular-nums;
+}
+.group-title[aria-current="true"] .account-group-count {
+  color: var(--accent, #dccbff);
+  background: color-mix(in srgb, currentColor 15%, transparent);
 }
 .library-options {
   flex: 0 0 26px;
@@ -287,6 +294,74 @@ h1, h2, h3, p { margin: 0; }
 .account-state:is([data-state="loading"], [data-state="recovering"], [data-state="paused"])::before { background: #d4b990; }
 .account-state[data-state="error"]::before { background: #e5a5af; }
 .account-item > .library-options { margin-right: 4px; }
+.naruto-banner {
+  position: relative; flex: none; margin-top: 9px; height: 104px; border-radius: 11px;
+  background: #100d20 url("naruto-idle.jpg") center / cover no-repeat;
+  box-shadow: inset 0 0 0 1px #fca44b66;
+}
+.naruto-play {
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 12px;
+  width: 100%; height: 100%; padding: 0 0 0 11px; color: white; border: 0; border-radius: inherit;
+  background: linear-gradient(90deg, #0a071620 30%, #0a0716a8 48%, transparent 62%);
+}
+.naruto-play:focus-visible, .naruto-close:focus-visible { outline-color: white; }
+.naruto-logo {
+  display: grid; gap: 3px; transform: skew(-10deg) rotate(-4deg); text-transform: uppercase;
+  font: 900 20px/1 "Arial Black", sans-serif; letter-spacing: -.07em; color: #ffb330;
+  text-shadow: 0 2px #ad3817, 1px 0 2px #080516, 0 3px 3px #080516;
+}
+.naruto-logo span {
+  display: flex; align-items: center; gap: 5px; font-size: .62em; letter-spacing: .18em; color: white;
+  text-shadow: 0 1px 3px #080516;
+}
+.naruto-logo span::before, .naruto-logo span::after {
+  content: ""; flex: 1; height: 4px; border-block: 1px solid #ff7034;
+}
+.naruto-cta {
+  display: inline-flex; align-items: center; gap: 4px; border-radius: 6px; padding: 5px 8px;
+  background: linear-gradient(#ffca58, #ff973b); color: #221324; font-size: 11px; font-weight: 750;
+  line-height: 1.25; box-shadow: inset 0 1px #ffffff54, 0 2px 6px #0005;
+}
+.naruto-play:hover .naruto-cta { background: #ffda77; }
+.naruto-close {
+  position: absolute; right: 4px; top: 4px; display: grid; place-items: center;
+  width: 23px; height: 23px; padding: 0; border: 1px solid #ffffff38; border-radius: 50%;
+  background: #100d20d9; color: white;
+}
+.naruto-close .icon::before { font-size: 10px; }
+.naruto-close:hover { background: #292436; border-color: white; }
+.naruto-mini {
+  width: 44px; height: 100px; margin-top: auto; margin-bottom: 3px;
+  background-position: 76% 4px; background-size: auto 74px;
+}
+.naruto-mini:not([hidden]) + .group-rail-tools { margin-top: 0; }
+.naruto-mini .naruto-play {
+  align-items: center; justify-content: flex-end; padding: 0 0 8px;
+  background: linear-gradient(#100d20 1%, transparent 21% 48%, #100d20 76%);
+  box-shadow: inset 0 0 0 1px #fca44b66;
+}
+.naruto-mini .naruto-play:hover { box-shadow: inset 0 0 0 1px #ffad43; }
+.naruto-mini .naruto-logo { font-size: 9px; gap: 2px; }
+.naruto-mini .naruto-logo span { font-size: 8px; gap: 2px; }
+.naruto-mini .naruto-close { width: 20px; height: 20px; top: -3px; right: -3px; }
+.naruto-mini .naruto-close .icon::before { font-size: 9px; }
+@media (max-width: 950px), (max-height: 660px) {
+  #naruto-banner { height: 80px; }
+  .naruto-play { padding-left: 7px; gap: 8px; }
+  .naruto-logo { font-size: 17px; }
+  .naruto-cta { font-size: 10px; padding: 4px 6px; }
+  .naruto-cta svg { display: none; }
+  .naruto-close { top: 2px; right: 2px; }
+}
+@media (max-width: 760px) {
+  #naruto-banner { background-position: 26% center; }
+  .naruto-logo { font-size: 15px; }
+}
+@media (max-height: 580px) {
+  #naruto-banner { display: none; }
+  .naruto-mini { height: 74px; background-size: auto 57px; }
+  .naruto-mini .naruto-play { padding-bottom: 4px; }
+}
 .rail-footer { border-top: 1px solid var(--border); margin-top: 9px; padding-top: 7px; display: grid; gap: 2px; }
 .rail-footer > button { min-height: 32px; padding-inline: 7px; }
 .rail-link-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -825,7 +900,7 @@ input::placeholder { color: var(--quiet); }
 :root[data-theme="light"] :is(.library-add, .view-modes, .settings-option, .install-panel) { background: var(--raised); border-color: var(--border); }
 :root[data-theme="light"] .account-group { border-color: var(--border); background: var(--surface); }
 :root[data-theme="light"] #language-code,
-:root[data-theme="light"] :is(.account-group-count, .account-group-mark, .account-mark, .language-abbr) { background: #e6eaf2; border-color: var(--border); color: var(--muted); }
+:root[data-theme="light"] :is(.account-mark, .language-abbr) { background: #e6eaf2; border-color: var(--border); color: var(--muted); }
 :root[data-theme="light"] :is(.library-options, .group-add) { color: var(--muted); }
 :root[data-theme="light"] .library-options:not(:disabled):hover { background: #e3e7f0; border-color: var(--strong-line); color: var(--text-strong); }
 :root[data-theme="light"] .account-item.is-selected { background: #e9edf5; border-color: #c5ccda; }
@@ -893,6 +968,10 @@ input::placeholder { color: var(--quiet); }
 
 @media (max-width: 950px) {
   .desk-layout { --library-width: 181px; --detail-width: 211px; }
+  .account-group-header { padding-inline: 3px; gap: 1px; }
+  .group-title { gap: 4px; padding-inline: 1px; }
+  .account-group-mark { width: 23px; height: 23px; flex-basis: 23px; }
+  .account-group-name { white-space: normal; overflow-wrap: anywhere; line-clamp: 2; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .rail-heading h2 { font-size: .76rem; }
   .details { padding-inline: 8px; }
   .library { padding-inline: 8px; }
@@ -901,6 +980,9 @@ input::placeholder { color: var(--quiet); }
 }
 @media (max-width: 760px) {
   .desk-layout { --library-width: 159px; --detail-width: 185px; }
+  .account-group-mark { width: 19px; flex-basis: 19px; }
+  .account-group-mark > .site-favicon { width: 18px; height: 18px; }
+  .account-group-count { min-width: 16px; padding-inline: 4px; line-height: 16px; font-size: .625rem; }
   .tool-label { display: none; }
   .zoom-controls .zoom-preset[data-zoom="75"] { display: none; }
   .extension-shortcuts { max-width: 66px; }

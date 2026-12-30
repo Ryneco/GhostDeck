@@ -1,5 +1,8 @@
 {
   "Biblioteca": {"en-US":"Library","es-ES":"Biblioteca"},
+  "Jogar agora": {"en-US":"Play now","es-ES":"Jugar ahora"},
+  "Jogar Naruto IDLE no Deck": {"en-US":"Play Naruto IDLE in the Deck","es-ES":"Jugar a Naruto IDLE en el Deck"},
+  "Fechar banner do Naruto IDLE": {"en-US":"Dismiss Naruto IDLE banner","es-ES":"Cerrar el anuncio de Naruto IDLE"},
   "Lives": {"en-US":"Live streams","es-ES":"Directos"},
   "Este perfil já tem {0} lives na {1}. Recomendamos até 2 por plataforma, mas você pode continuar.": {"en-US":"This profile already has {0} streams on {1}. We recommend up to 2 per platform, but you can continue.","es-ES":"Este perfil ya tiene {0} directos en {1}. Recomendamos hasta 2 por plataforma, pero puedes continuar."},
   "Sem login na {0}": {"en-US":"Signed out of {0}","es-ES":"Sin sesión en {0}"},
@@ -48,6 +51,7 @@
   "Desde {0}": {"en-US":"Since {0}","es-ES":"Desde {0}"},
   "Aguardando o primeiro saldo do canal.": {"en-US":"Waiting for the first channel balance.","es-ES":"Esperando el primer saldo del canal."},
   "Os ganhos somam os aumentos observados no saldo.": {"en-US":"Earnings include all observed increases in the balance.","es-ES":"Las ganancias suman los aumentos observados en el saldo."},
+  "O total anterior foi estimado a partir dos saldos e gastos registrados.": {"en-US":"Earlier earnings were estimated from recorded balances and spending.","es-ES":"Las ganancias anteriores se estimaron a partir de los saldos y gastos registrados."},
   "Valores aproximados porque o canal abrevia o saldo.": {"en-US":"Values are estimates because the channel shortens the balance.","es-ES":"Valores aproximados porque el canal abrevia el saldo."},
   "O saldo do canal não muda.": {"en-US":"Your channel balance stays the same.","es-ES":"El saldo del canal no cambia."},
   "Zerar histórico": {"en-US":"Reset history","es-ES":"Reiniciar historial"},

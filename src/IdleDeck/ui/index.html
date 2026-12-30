@@ -31,8 +31,17 @@
         <button type="button" class="button button-secondary library-add" data-action="addGroup"><span class="icon i-plus" aria-hidden="true"></span>Novo grupo</button>
         <p id="library-empty" class="rail-note" hidden>Crie um grupo para organizar suas contas.</p>
         <div id="account-list" class="account-list"></div>
+        <div id="naruto-banner" class="naruto-banner" hidden>
+          <button type="button" class="naruto-play" data-action="openNarutoIdle" aria-label="Jogar Naruto IDLE no Deck">
+            <span class="naruto-logo">Naruto<span>Idle</span></span>
+            <span class="naruto-cta">Jogar agora<svg viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">
+              <path d="M2.5 9.5 9 3M3 3h6v6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg></span>
+          </button>
+          <button type="button" class="naruto-close" data-action="dismissNaruto" aria-label="Fechar banner do Naruto IDLE"><span class="icon i-close" aria-hidden="true"></span></button>
+        </div>
         <div class="rail-footer">
-          <button class="button button-quiet" type="button" data-action="support" aria-haspopup="dialog" aria-controls="support-dialog" hidden><span class="support-heart" aria-hidden="true">♥</span><span class="rail-link-label">Apoiar o Deck</span></button>
+          <button class="button button-quiet" type="button" data-action="support" aria-haspopup="dialog" aria-controls="support-dialog" hidden><span class="support-heart" aria-hidden="true">♥</span><span class="rail-link-label">Apoiar</span></button>
           <button class="button button-quiet" type="button" data-action="extensions"><span class="icon i-puzzle" aria-hidden="true"></span><span class="rail-link-label">Extensões</span></button>
           <button class="button button-quiet" type="button" data-action="archives" id="archive-button" hidden><span class="icon i-archive" aria-hidden="true"></span><span class="rail-link-label">Contas arquivadas</span><span id="archive-count"></span></button>
           <button class="button button-quiet" type="button" data-action="settings" aria-haspopup="dialog" aria-controls="settings-dialog"><span class="icon i-settings" aria-hidden="true"></span><span class="rail-link-label">Configurações</span></button>
@@ -45,8 +54,14 @@
         <button class="button button-icon" type="button" data-action="selectSection" data-section="lives" title="Lives" aria-label="Lives" aria-pressed="false"><span class="icon i-live" aria-hidden="true"></span></button>
         <div id="group-shortcuts" class="group-shortcuts"></div>
         <button class="button button-icon group-rail-add" type="button" data-action="addGroup" aria-label="Novo grupo" title="Novo grupo"><span class="icon i-plus" aria-hidden="true"></span></button>
+        <div class="naruto-banner naruto-mini" hidden>
+          <button type="button" class="naruto-play" data-action="openNarutoIdle" aria-label="Jogar Naruto IDLE no Deck">
+            <span class="naruto-logo">Naruto<span>Idle</span></span>
+          </button>
+          <button type="button" class="naruto-close" data-action="dismissNaruto" aria-label="Fechar banner do Naruto IDLE"><span class="icon i-close" aria-hidden="true"></span></button>
+        </div>
         <div class="group-rail-tools">
-          <button class="button button-icon" type="button" data-action="support" aria-label="Apoiar o Deck" aria-haspopup="dialog" aria-controls="support-dialog" hidden><span class="support-heart" aria-hidden="true">♥</span></button>
+          <button class="button button-icon" type="button" data-action="support" aria-label="Apoiar" aria-haspopup="dialog" aria-controls="support-dialog" hidden><span class="support-heart" aria-hidden="true">♥</span></button>
           <button class="button button-icon" type="button" data-action="extensions" aria-label="Extensões" title="Extensões"><span class="icon i-puzzle" aria-hidden="true"></span></button>
           <button class="button button-icon" type="button" data-action="settings" aria-haspopup="dialog" aria-controls="settings-dialog" aria-label="Configurações" title="Configurações"><span class="icon i-settings" aria-hidden="true"></span></button>
           <button class="button button-icon" type="button" data-action="language" aria-haspopup="dialog" aria-controls="language-dialog" aria-label="Idioma" title="Idioma"><span class="icon i-globe" aria-hidden="true"></span></button>
@@ -192,7 +207,7 @@
 
   <dialog id="support-dialog" class="dialog" aria-labelledby="support-heading" aria-describedby="support-message" closedby="any" lang="pt-BR">
     <header class="dialog-heading">
-      <h2 id="support-heading"><span class="support-heart" aria-hidden="true">♥</span>Apoiar o Deck</h2>
+      <h2 id="support-heading"><span class="support-heart" aria-hidden="true">♥</span>Apoiar</h2>
       <button type="button" class="button button-icon" data-action="close" aria-label="Fechar"><span class="icon i-close" aria-hidden="true"></span></button>
     </header>
     <div class="dialog-body" id="support-message">
