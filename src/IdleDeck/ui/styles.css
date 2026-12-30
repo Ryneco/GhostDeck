@@ -552,7 +552,7 @@ h1, h2, h3, p { margin: 0; }
 .desk-tab .i-close::before { font-size: 10px; }
 .desk-actions-slot { display: grid; grid-template-rows: 0fr; min-width: 0; }
 .has-toolbar .desk-actions-slot { grid-template-rows: 1fr; }
-.desk-actions-clip { min-height: 0; overflow: clip; }
+.desk-actions-clip { min-height: 0; overflow: clip; container-type: inline-size; }
 .desk-actions { display: flex; align-items: center; gap: 3px; min-width: 0; margin-top: 7px; padding: 2px 5px; border: 1px solid #2d3035; border-radius: 8px; background: #1b1d20; }
 .desk-actions .button { min-height: 29px; }
 .desk-actions .button-icon { width: 29px; flex-basis: 29px; }
@@ -562,6 +562,12 @@ h1, h2, h3, p { margin: 0; }
 .zoom-controls output { color: #e5e7ec; font-size: .73rem; min-width: 33px; text-align: center; font-variant-numeric: tabular-nums; }
 .zoom-controls .zoom-preset { font-size: .71rem; padding-inline: 6px; }
 .zoom-controls .zoom-preset[aria-pressed=true] { color: #f3f4f7; background: #353940; border-color: #464a52; }
+@container (max-width: 460px) {
+  .desk-actions .tool-label, .zoom-controls .zoom-preset[data-zoom="75"] { display: none; }
+}
+@container (max-width: 380px) {
+  .zoom-controls .zoom-preset { display: none; }
+}
 .extension-shortcuts { display: flex; align-items: center; gap: 1px; min-width: 34px; max-width: 178px; overflow-x: auto; scrollbar-width: thin; padding-left: 4px; border-left: 1px solid #323438; }
 .extension-shortcuts .extension-shortcut { width: 29px; flex: 0 0 29px; min-height: 29px; }
 .extension-shortcut img { width: 17px; height: 17px; object-fit: contain; flex-shrink: 0; }

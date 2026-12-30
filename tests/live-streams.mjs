@@ -1,7 +1,7 @@
 // Run with node tests/smoke.mjs dist/GhostDeck.exe --lives
 import assert from "node:assert/strict";
 
-function playerPage(twitch, compact = false) {
+export function playerPage(twitch, compact = false) {
   const controls = twitch
     ? '<button id="settings" data-a-target="player-settings-button">Settings</button>'
     : compact ? '<button id="settings" aria-label="Configurações">Settings</button>'

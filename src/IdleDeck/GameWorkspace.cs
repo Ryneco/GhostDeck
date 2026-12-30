@@ -83,6 +83,31 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
         session.View.CoreWebView2.Navigate(GameUrl(url));
     }
 
+    public bool OpenDevTools(Guid accountId, WebView2? source = null)
+    {
+        if (disposed || !sessions.TryGetValue(accountId, out var pending) || !pending.IsCompletedSuccessfully) return false;
+        var session = pending.Result;
+        var view = session.View;
+        if (session.Closing || session.Paused || session.Pausing || session.StartupUrl is null ||
+            view.IsDisposed || !view.Visible || (source != null && source != view)) return false;
+        // Background sessions can be rendered behind the dashboard. Only inspect a visible page.
+        if (session.Window is { } window)
+        {
+            if (source == null || window.WindowState == FormWindowState.Minimized) return false;
+        }
+        else if (owner.WindowState == FormWindowState.Minimized || !placements.ContainsKey(accountId) || popup != null) return false;
+        try
+        {
+            view.CoreWebView2.OpenDevToolsWindow();
+            return true;
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException)
+        {
+            Trace.WriteLine(error);
+            return false;
+        }
+    }
+
     public async Task Reload(Guid accountId)
     {
         var session = await GetSession(accountId);
@@ -483,6 +508,13 @@ internal sealed partial class GameWorkspace(Form owner, DeckStore store, Func<Gu
                 await frameLimiter.InstallAsync();
             }
             var session = new Session(id, gameView, store.ActivityFor(id), frameLimiter);
+            // Defer WebView calls until the browser releases the accelerator handler.
+            gameView.KeyDown += (_, e) =>
+            {
+                if (e.KeyData != Keys.F12 || disposed || session.Closing) return;
+                e.Handled = true;
+                owner.BeginInvoke(() => OpenDevTools(id, gameView));
+            };
             AttachHealth(session);
             return session;
         }

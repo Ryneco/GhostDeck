@@ -110,6 +110,12 @@ bridge?.addEventListener("message", ({ data }) => {
     closeGroupMenu();
     return;
   }
+  if (data.event === "debugShortcut") {
+    const control = $("#game-console");
+    if (!control.hidden && !hidingGames && !document.querySelector("dialog[open], :popover-open"))
+      control.click();
+    return;
+  }
   if (data.event === "activated") {
     if ($("#extensions-dialog").open) void refreshExtensions();
     if ($("#settings-dialog").open) void refreshWindowsStartup();
@@ -622,6 +628,7 @@ function updateGameStatus(updateAccounts = true) {
     scheduleCharts();
   }
   let placementChanged = false;
+  let canDebug = false;
   for (const tile of $("#game-stage").querySelectorAll("[data-game-id]")) {
     const id = tile.dataset.gameId;
     const status = gameStatus.get(id);
@@ -632,6 +639,7 @@ function updateGameStatus(updateAccounts = true) {
     if (failure) key = "failed";
     else if (open && status?.detached) key = "detached";
     else if (open && (state === "paused" || state === "recovering")) key = state;
+    if (id === selectedGame && key === "page") canDebug = true;
     if (tile.dataset.cover === key && tile.dataset.language === language) {
       if (key === "recovering") setText(tile.querySelector(".retry-countdown"), connectionText(status));
       continue;
@@ -657,6 +665,7 @@ function updateGameStatus(updateAccounts = true) {
     }
     tile.replaceChildren(notice);
   }
+  $("#game-console").hidden = !canDebug;
   const ready = [...openGames].filter((id) => {
     const status = gameStatus.get(id);
     return status?.state === "ready" && !status.detached && !accountsById.get(id)?.live;
@@ -1827,6 +1836,9 @@ const actions = {
   gridMode: () => setMode("grid"),
   ecoMode: () => setMode("eco"),
   gameReload: (control) => invoke("reloadGame", { id: control.dataset.id || selectedGame }),
+  gameConsole: async () => {
+    if (!await invoke("openDevTools", { id: selectedGame })) toast(t("Não foi possível abrir o console desta aba."));
+  },
   gameHome: (control) => invoke("homeGame", { id: control.dataset.id || selectedGame }),
   gameMute: async (control) => applySnapshot(await invoke("muteGame", { id: control.dataset.id })),
   gamePause: (control) => invoke("pauseGame", { id: control.dataset.id }),

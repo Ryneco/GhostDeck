@@ -11,8 +11,8 @@ internal sealed class DeckWindow : Form
 {
     private const string Home = "https://idledeck.local/index.html";
     private const string ContentPolicy = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-    private static readonly string? AppVersion = typeof(DeckWindow).Assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version
-        ?? typeof(DeckWindow).Assembly.GetName().Version?.ToString();
+    private static readonly string? AppVersion = typeof(DeckWindow).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
     private static readonly Dictionary<string, string> Assets = new(StringComparer.Ordinal)
     {
         ["/index.html"] = "text/html; charset=utf-8",
@@ -57,6 +57,12 @@ internal sealed class DeckWindow : Form
         BackColor = WindowTheme.Background;
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor, TabStop = false };
+        view.KeyDown += (_, e) =>
+        {
+            if (e.KeyData != Keys.F12 || !dashboardReady) return;
+            e.Handled = true;
+            BeginInvoke(() => Reply(new { @event = "debugShortcut" }));
+        };
         splash = new StartupSplash { BackColor = BackColor };
         Controls.Add(view);
         Controls.Add(splash);
@@ -386,6 +392,7 @@ internal sealed class DeckWindow : Form
                 }
                 break;
             case "reloadGame": await workspace.Reload(store.ActiveAccount(Id(payload)).Id); break;
+            case "openDevTools": return workspace.OpenDevTools(Id(payload));
             case "homeGame": await workspace.Home(store.ActiveAccount(Id(payload))); break;
             case "muteGame": return UpdatePreferences(payload, true);
             case "zoomGame": return UpdatePreferences(payload, false);

@@ -187,6 +187,8 @@
   "Mostrar ou ocultar os detalhes": {"en-US":"Toggle account details","es-ES":"Mostrar u ocultar los detalles"},
   "Recarregar jogo": {"en-US":"Reload game","es-ES":"Recargar juego"},
   "Ir ao endereço inicial": {"en-US":"Go to start page","es-ES":"Ir a la página inicial"},
+  "Abrir console de depuração (F12)": {"en-US":"Open debugging console (F12)","es-ES":"Abrir consola de depuración (F12)"},
+  "Não foi possível abrir o console desta aba.": {"en-US":"Could not open the console for this tab.","es-ES":"No se pudo abrir la consola de esta pestaña."},
   "Zoom da aba": {"en-US":"Tab zoom","es-ES":"Zoom de la pestaña"},
   "Diminuir zoom": {"en-US":"Zoom out","es-ES":"Alejar"},
   "Zoom atual": {"en-US":"Current zoom","es-ES":"Zoom actual"},

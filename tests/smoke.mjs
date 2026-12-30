@@ -332,7 +332,69 @@ async function testLibrary() {
 
 const log = (message) => console.log(`PASS ${message}`);
 try {
-  if (process.argv.includes("--library")) {
+  if (process.argv.includes("--console")) {
+    process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP *.twitch.tv ~NOTFOUND, MAP kick.com ~NOTFOUND"';
+    await start();
+    const visible = () => client.evaluate("!document.querySelector('#game-console').hidden");
+    assert.match(await client.evaluate("document.querySelector('#app-version').textContent"), /^\d+\.\d+$/);
+    assert.equal(await visible(), false);
+    await add("Alpha", base + "?account=alpha");
+    await until(visible, "debug button on game");
+    const alpha = (await deck("state")).accounts[0];
+    const target = await findTarget("Perfis", url => url.includes("?account=alpha"), "Alpha");
+    const gamePage = new DebugPage(target.webSocketDebuggerUrl);
+    const tools = async page => (await page.command("Target.getTargets")).targetInfos.filter(t => t.url.startsWith("devtools://"));
+    const inspecting = async address => (await tools(gamePage)).some(t => t.title.includes(address));
+    await until(() => client.evaluate("gamePlacement().length === 1 && !placingGames"), "game on screen");
+    assert.ok(await client.evaluate(`(() => {
+      const frame = document.querySelector(".desk-actions-clip");
+      const bar = document.querySelector("#desk-actions");
+      frame.style.width = "310px";
+      const fits = bar.scrollWidth <= bar.clientWidth && document.querySelector("#game-console").offsetWidth > 0;
+      frame.style.width = "";
+      return fits;
+    })()`), "console fits narrow toolbar");
+    await click("#game-console");
+    await until(() => inspecting("?account=alpha"), "game developer tools");
+    assert.equal((await tools(client)).length, 0);
+    await click("#library [data-section=lives]");
+    await until(async () => !await visible(), "no console on the live board");
+    await until(() => client.evaluate("!placingGames && gamePlacement().length === 0"), "empty stage");
+    assert.equal(await deck("openDevTools", {id: alpha.id}), false);
+    log("short version, visible game toolbar and hidden tab guard");
+    const { playerPage } = await import("./live-streams.mjs");
+    const url = "https://kick.com/ghostdeck_debug";
+    await click("#live-add");
+    await value("#live-channel", url);
+    await click("#open-live");
+    await until(() => client.evaluate("!document.querySelector('#live-dialog').open"), "channel added");
+    const live = (await deck("state")).accounts.at(-1);
+    const stream = await findTarget("Perfis", (url, page) => !url.startsWith("devtools:") &&
+      page.webSocketDebuggerUrl !== target.webSocketDebuggerUrl, "live");
+    const channel = new DebugPage(stream.webSocketDebuggerUrl);
+    await until(() => channel.evaluate("location.href !== 'about:blank' && document.readyState === 'complete'").catch(() => false), "initial channel request");
+    channel.socket.addEventListener("message", ({ data }) => {
+      const { method, params } = JSON.parse(data);
+      if (method === "Fetch.requestPaused") void channel.command("Fetch.fulfillRequest", {
+        requestId: params.requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: "text/html" }],
+        body: Buffer.from(playerPage(false)).toString("base64")
+      });
+    });
+    await channel.command("Fetch.enable", { patterns: [{ urlPattern: url + "*", resourceType: "Document" }] });
+    await channel.command("Page.navigate", { url: url + "?test=debug" });
+    await until(() => channel.evaluate("window.chosen && !video.paused && document.hidden").catch(() => false), "hidden stream", 25000);
+    assert.equal(await visible(), false);
+    assert.equal(await deck("openDevTools", { id: live.id }), false);
+    await click(".live-row [data-action=watchLive]");
+    await until(() => channel.evaluate("!document.hidden"), "live displayed");
+    await until(visible, "console button on displayed live");
+    await click("#game-console");
+    await until(() => inspecting("kick.com/ghostdeck_debug"), "live developer tools");
+    assert.equal((await tools(client)).length, 0);
+    log("live console restricted to displayed channel, no dashboard tools");
+    channel.socket.close();
+    gamePage.socket.close();
+  } else if (process.argv.includes("--library")) {
     await testLibrary();
   } else if (process.argv.includes("--banner")) {
     process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP narutoidleonline.com ~NOTFOUND"';

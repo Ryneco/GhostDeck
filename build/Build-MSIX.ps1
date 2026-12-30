@@ -91,12 +91,14 @@ $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $manifest = [xml](Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root 'packaging\AppxManifest.xml'))
 $identity = $manifest.Package.Identity
 if (-not $Version) { $Version = $identity.Version }
+if ($Version -match '^\d+\.\d+$') { $Version += '.0.0' }
 $releaseVersion = $null
 if ($Version -notmatch '^\d+\.\d+\.\d+\.0$' -or -not [version]::TryParse($Version, [ref]$releaseVersion) -or
     $releaseVersion.Major -lt 1 -or $releaseVersion.Major -gt 65535 -or
     $releaseVersion.Minor -gt 65535 -or $releaseVersion.Build -gt 65535) {
-    throw 'Informe uma versao no formato Maior.Menor.Build.0, por exemplo 1.0.2.0.'
+    throw 'Informe uma versao como 1.10 ou 1.10.0.0.'
 }
+$displayVersion = if ($releaseVersion.Build -eq 0) { $releaseVersion.ToString(2) } else { $releaseVersion.ToString(3) }
 $identity.Version = $releaseVersion.ToString()
 
 $filePrefix = 'GhostDeck'
@@ -119,7 +121,7 @@ try {
     Invoke-BuildTool $DotNetPath @(
         'publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
         '-p:PublishSingleFile=false', '-p:IncludeNativeLibrariesForSelfExtract=false', '-p:DebugType=None',
-        "-p:VersionPrefix=$($releaseVersion.ToString(3))", "-p:FileVersion=$releaseVersion", '-o', $payload
+        "-p:VersionPrefix=$displayVersion", "-p:FileVersion=$releaseVersion", '-o', $payload
     )
 
     $manifestPath = Join-Path $payload 'AppxManifest.xml'
@@ -131,7 +133,7 @@ try {
     Invoke-BuildTool $makePri @('new', '/pr', $resourceRoot, '/cf', $priConfig, '/mn', $manifestPath,
         '/of', (Join-Path $payload 'resources.pri'))
     Copy-Item -LiteralPath $assetFolder -Destination $payload -Recurse
-    $fileName = "$filePrefix-$releaseVersion-x64.msix"
+    $fileName = "$filePrefix-$displayVersion-x64.msix"
     $package = Join-Path $stage $fileName
     Invoke-BuildTool $makeAppx @('pack', '/h', 'SHA256', '/d', $payload, '/p', $package)
 
